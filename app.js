@@ -3,7 +3,8 @@ proj4.defs("EPSG:32750", "+proj=utm +zone=50 +south +datum=WGS84 +units=m +no_de
 
 const IKN_DEFAULT_LONLAT = [116.7085, -0.9625];
 let currentAnchorLonLat = [...IKN_DEFAULT_LONLAT];
-let anchorTerrainElev = 0;
+let fixedGroundElevation = 45.0; // Nilai default positif (mdpl) kawasan KIPP IKN
+let isElevationLocked = false;
 let currentBounds = null;
 let rawObjCache = null;
 let isBuildingVisible = true;
@@ -120,14 +121,18 @@ const custom3DLayer = {
 
     updateCameraDependentLighting();
 
-    const liveElev = map.queryTerrainElevation(currentAnchorLonLat);
-    if (liveElev !== null && !isNaN(liveElev)) {
-      anchorTerrainElev = liveElev;
+    // Kunci elevasi hanya sekali saat nilai DEM valid (> 1 mdpl) agar tidak pernah minus atau berubah-ubah
+    if (!isElevationLocked) {
+      const liveElev = map.queryTerrainElevation(currentAnchorLonLat);
+      if (liveElev !== null && !isNaN(liveElev) && liveElev > 1) {
+        fixedGroundElevation = liveElev;
+        isElevationLocked = true;
+      }
     }
 
     const mercatorCoord = maplibregl.MercatorCoordinate.fromLngLat(
       currentAnchorLonLat,
-      anchorTerrainElev
+      fixedGroundElevation
     );
     const meterScale = mercatorCoord.meterInMercatorCoordinateUnits();
 
@@ -150,18 +155,18 @@ const custom3DLayer = {
   }
 };
 
-// Memecah mesh gabungan menjadi bangunan-bangunan utuh berdasarkan konektivitas vertex (Connected Components)
-function extractConnectedBuildings(geometry) {
+// Gabungkan seluruh dinding & atap yang berada dalam jarak horizontal berdekatan (<= 4 meter) menjadi 1 gedung utuh
+function groupMeshesIntoWholeBuildings(geometry) {
   const pos = geometry.attributes.position;
   const index = geometry.index;
   const triCount = index ? index.count / 3 : pos.count / 3;
 
-  // Petakan setiap koordinat (dibulatkan 0.05m) ke daftar segitiga yang menyentuhnya
+  // Langkah 1: Pecah berdasarkan vertex yang bersentuhan dulu
   const vertToTris = new Map();
   const getVertKey = (vIdx) => {
-    const x = Math.round(pos.getX(vIdx) * 20);
-    const y = Math.round(pos.getY(vIdx) * 20);
-    const z = Math.round(pos.getZ(vIdx) * 20);
+    const x = Math.round(pos.getX(vIdx) * 10);
+    const y = Math.round(pos.getY(vIdx) * 10);
+    const z = Math.round(pos.getZ(vIdx) * 10);
     return `${x},${y},${z}`;
   };
 
@@ -180,7 +185,7 @@ function extractConnectedBuildings(geometry) {
   }
 
   const visited = new Uint8Array(triCount);
-  const components = [];
+  const rawParts = [];
 
   for (let t = 0; t < triCount; t++) {
     if (visited[t]) continue;
@@ -203,10 +208,52 @@ function extractConnectedBuildings(geometry) {
       }
     }
 
-    // Bangun BufferGeometry terpisah untuk bangunan utuh ini
-    const subPositions = new Float32Array(compTris.length * 9);
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (let i = 0; i < compTris.length; i++) {
       const [i0, i1, i2] = triVerts[compTris[i]].indices;
+      for (const idx of [i0, i1, i2]) {
+        const x = pos.getX(idx);
+        const z = pos.getZ(idx);
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+    }
+    rawParts.push({ tris: compTris, minX, maxX, minZ, maxZ });
+  }
+
+  // Langkah 2: Gabungkan potongan atap & dinding yang overlap di bidang X-Z (toleransi 2.5 meter) menjadi 1 bangunan utuh
+  const partVisited = new Uint8Array(rawParts.length);
+  const wholeBuildings = [];
+  const margin = 2.5;
+
+  for (let p = 0; p < rawParts.length; p++) {
+    if (partVisited[p]) continue;
+    partVisited[p] = 1;
+    const pQueue = [p];
+    const mergedTris = [];
+
+    while (pQueue.length > 0) {
+      const currIdx = pQueue.pop();
+      const currPart = rawParts[currIdx];
+      mergedTris.push(...currPart.tris);
+
+      for (let q = 0; q < rawParts.length; q++) {
+        if (partVisited[q]) continue;
+        const other = rawParts[q];
+        const overlapX = (currPart.minX - margin <= other.maxX) && (currPart.maxX + margin >= other.minX);
+        const overlapZ = (currPart.minZ - margin <= other.maxZ) && (currPart.maxZ + margin >= other.minZ);
+        if (overlapX && overlapZ) {
+          partVisited[q] = 1;
+          pQueue.push(q);
+        }
+      }
+    }
+
+    const subPositions = new Float32Array(mergedTris.length * 9);
+    for (let i = 0; i < mergedTris.length; i++) {
+      const [i0, i1, i2] = triVerts[mergedTris[i]].indices;
       const base = i * 9;
       subPositions[base]     = pos.getX(i0);
       subPositions[base + 1] = pos.getY(i0);
@@ -221,10 +268,10 @@ function extractConnectedBuildings(geometry) {
 
     const subGeo = new THREE.BufferGeometry();
     subGeo.setAttribute('position', new THREE.BufferAttribute(subPositions, 3));
-    components.push(subGeo);
+    wholeBuildings.push(subGeo);
   }
 
-  return components;
+  return wholeBuildings;
 }
 
 function computeHorizontalFootprintArea(geometry) {
@@ -248,7 +295,7 @@ function computeHorizontalFootprintArea(geometry) {
   return totalUpwardArea;
 }
 
-// 5. Bangun Model & Kunci Elevasi Tanah per Bangunan Utuh
+// 5. Bangun Model & Kunci Semua Atribut Bangunan Secara Permanen (Tanpa Nilai Minus)
 function buildModelOnMap(sourceObj) {
   while (modelContainer.children.length > 0) {
     modelContainer.remove(modelContainer.children[0]);
@@ -267,8 +314,16 @@ function buildModelOnMap(sourceObj) {
     currentAnchorLonLat = [...IKN_DEFAULT_LONLAT];
   }
 
-  const baseTerrainElev = map.queryTerrainElevation(currentAnchorLonLat);
-  anchorTerrainElev = (baseTerrainElev !== null && !isNaN(baseTerrainElev)) ? baseTerrainElev : 0;
+  // Ambil elevasi DEM yang valid (harus positif > 1 mdpl), jika belum termuat gunakan fallback positif
+  const queriedAnchorElev = map.queryTerrainElevation(currentAnchorLonLat);
+  if (queriedAnchorElev !== null && !isNaN(queriedAnchorElev) && queriedAnchorElev > 1) {
+    fixedGroundElevation = queriedAnchorElev;
+    isElevationLocked = true;
+  } else if (initialBox.min.z > 1 && initialBox.min.z < 500) {
+    // Jika file OBJ menyimpan elevasi Z asli dalam mdpl, gunakan sebagai nilai elevasi tanah
+    fixedGroundElevation = initialBox.min.z;
+    isElevationLocked = true;
+  }
 
   const meterPerDegLon = 111320 * Math.cos(currentAnchorLonLat[1] * Math.PI / 180);
   const meterPerDegLat = 110540;
@@ -283,24 +338,24 @@ function buildModelOnMap(sourceObj) {
       geo.translate(-initialCenter.x, -initialCenter.y, -initialCenter.z);
       geo.rotateX(-Math.PI / 2);
 
-      // Pisahkan menjadi bangunan-bangunan individu yang utuh
-      const individualGeos = extractConnectedBuildings(geo);
+      const wholeBuildingGeos = groupMeshesIntoWholeBuildings(geo);
 
-      individualGeos.forEach((bGeo) => {
+      wholeBuildingGeos.forEach((bGeo) => {
         bGeo.computeBoundingBox();
         const bBox = bGeo.boundingBox;
         const bCenter = new THREE.Vector3();
         bBox.getCenter(bCenter);
 
-        // Hitung koordinat pusat bangunan (terkunci permanen untuk bangunan ini)
         const bLon = currentAnchorLonLat[0] + (bCenter.x / meterPerDegLon);
         const bLat = currentAnchorLonLat[1] - (bCenter.z / meterPerDegLat);
 
-        const bElev = map.queryTerrainElevation([bLon, bLat]);
-        const validTerrainElev = (bElev !== null && !isNaN(bElev)) ? bElev : anchorTerrainElev;
-        const deltaY = validTerrainElev - anchorTerrainElev;
+        // Hitung elevasi lokal bangunan dengan validasi ketat agar tidak pernah minus atau melompat
+        const rawLocalElev = map.queryTerrainElevation([bLon, bLat]);
+        const isLocalValid = (rawLocalElev !== null && !isNaN(rawLocalElev) && rawLocalElev > 1 && Math.abs(rawLocalElev - fixedGroundElevation) < 40);
+        const lockedBuildingElev = isLocalValid ? rawLocalElev : fixedGroundElevation;
+        const deltaY = lockedBuildingElev - fixedGroundElevation;
 
-        // Tempelkan alas bangunan utuh ini persis ke permukaan tanah pusatnya
+        // Tempelkan alas bangunan utuh persis di permukaan tanah lokalnya
         bGeo.translate(0, -bBox.min.y + deltaY - 0.3, 0);
         bGeo.computeBoundingBox();
         bGeo.computeVertexNormals();
@@ -323,15 +378,18 @@ function buildModelOnMap(sourceObj) {
 
         const mesh = new THREE.Mesh(bGeo, mat);
         mesh.frustumCulled = false;
-        mesh.userData = {
+
+        // Seluruh atribut dikunci permanen pada objek mesh ini
+        mesh.userData = Object.freeze({
           buildingId: `Bangunan_IKN_${buildingCounter++}`,
-          height: bSize.y,
-          area: computedArea > 1 ? computedArea : fallbackArea,
-          terrainElev: validTerrainElev,
+          height: Math.max(0.1, bSize.y),
+          area: Math.max(1, computedArea > 1 ? computedArea : fallbackArea),
+          terrainElev: Math.max(0, lockedBuildingElev),
           centerLat: bLat,
           centerLon: bLon,
-          originalColor: 0xf8fafc
-        };
+          originalColor: 0xf8fafc,
+          isShadow: false
+        });
 
         buildingsGroup.add(mesh);
       });
@@ -376,7 +434,7 @@ function buildModelOnMap(sourceObj) {
     });
     groundShadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
     groundShadowMesh.frustumCulled = false;
-    groundShadowMesh.userData.isShadow = true;
+    groundShadowMesh.userData = { isShadow: true };
     modelContainer.add(groundShadowMesh);
   }
 
@@ -391,7 +449,7 @@ function buildModelOnMap(sourceObj) {
   ];
 
   document.getElementById('status-bar').innerText =
-    `IKN (${buildingsGroup.children.length} Bangunan Terdeteksi) • Klik bangunan untuk atribut`;
+    `IKN (${buildingsGroup.children.length} Bangunan) • Elevasi Kawasan: +${fixedGroundElevation.toFixed(1)} mdpl`;
 
   map.triggerRepaint();
 }
@@ -445,7 +503,7 @@ map.on('mousedown', stopDroneOrbit);
 map.on('touchstart', stopDroneOrbit);
 map.on('wheel', stopDroneOrbit);
 
-// 7. Query Klik Bangunan (Menampilkan Atribut Terkunci Milik Bangunan yang Dipilih)
+// 7. Query Klik Bangunan (100% Terkunci pada Bangunan yang Dipilih, Tidak Berubah dari Sisi Mana Pun)
 map.on('click', (e) => {
   if (!isBuildingVisible || modelContainer.children.length === 0) return;
 
@@ -478,7 +536,7 @@ map.on('click', (e) => {
       <b>Nama / ID:</b> ${data.buildingId}<br>
       <b>Tinggi Bangunan:</b> <span class="height-highlight">${data.height.toFixed(2)} m</span><br>
       <b>Luas Bangunan:</b> <span class="height-highlight">${data.area.toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} m²</span><br>
-      <b>Elevasi Tanah:</b> ${data.terrainElev.toFixed(1)} mdpl<br>
+      <b>Elevasi Tanah:</b> +${data.terrainElev.toFixed(1)} mdpl<br>
       <b>Koordinat Pusat:</b> ${data.centerLat.toFixed(6)}, ${data.centerLon.toFixed(6)}
     `;
     document.getElementById('query-box').classList.remove('hidden');
