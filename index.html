@@ -12,7 +12,7 @@
   <!-- Proj4js (WGS 84 / UTM Zone 50S) -->
   <script src="https://cdn.jsdelivr.net/npm/proj4@2.11.0/dist/proj4.js"></script>
 
-  <!-- Three.js + OBJLoader + MTLLoader (Satu versi sinkron) -->
+  <!-- Three.js + OBJLoader + MTLLoader -->
   <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/build/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/examples/js/loaders/MTLLoader.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/examples/js/loaders/OBJLoader.js"></script>
@@ -29,45 +29,61 @@
       <span class="badge">EPSG:32750 • UTM 50S</span>
     </div>
 
-    <!-- Upload OBJ & MTL -->
-    <div id="drop-zone" class="drop-zone">
-      <input type="file" id="file-input" accept=".obj,.mtl" multiple hidden />
-      <p><strong>Ganti / Upload File .OBJ / .MTL</strong></p>
-      <small>Otomatis terpasang di koordinat UTM 50S IKN</small>
+    <!-- Aktif / Nonaktif Bangunan 3D -->
+    <div class="toggle-card">
+      <div>
+        <strong>Tampilkan Bangunan 3D</strong>
+        <small>Aktif / nonaktifkan layer objek</small>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="toggle-building" checked />
+        <span class="slider"></span>
+      </label>
     </div>
 
+    <!-- Preset Sudut Pandang (POV 3D) -->
     <div class="control-group">
-      <label for="coord-mode">Sistem Koordinat OBJ:</label>
-      <select id="coord-mode">
-        <option value="utm50s" selected>UTM Zone 50S Asli (Easting/Northing IKN)</option>
-        <option value="local">Koordinat Lokal (Pusat KIPP IKN)</option>
-      </select>
+      <label>Sudut Pandang Kamera (POV):</label>
+      <div class="pov-grid">
+        <button type="button" id="pov-3d-high" class="btn-pov active">3D Bird's Eye</button>
+        <button type="button" id="pov-3d-low" class="btn-pov">3D Perspektif</button>
+        <button type="button" id="pov-2d" class="btn-pov">2D Atas</button>
+      </div>
+      <small class="hint">Tip: Tahan <b>Klik Kanan + Geser</b> untuk memutar POV 3D</small>
     </div>
 
-    <div class="control-group">
-      <label for="up-axis">Sumbu Vertikal (Export Software):</label>
-      <select id="up-axis">
-        <option value="z-up" selected>Z-Up (QGIS / CityEngine / Roofer)</option>
-        <option value="y-up">Y-Up (Blender / Three.js)</option>
-      </select>
-    </div>
-
-    <div class="control-group">
-      <label>Elevasi Tambahan (Z): <span id="val-elev">0</span> m</label>
-      <input type="range" id="elev-slider" min="-150" max="150" step="0.5" value="0" />
-    </div>
-
+    <!-- Opasitas Bangunan -->
     <div class="control-group">
       <label>Opasitas Bangunan: <span id="val-opacity">95</span>%</label>
       <input type="range" id="opacity-slider" min="20" max="100" value="95" />
     </div>
 
-    <div class="checkbox-row">
-      <input type="checkbox" id="toggle-edges" checked />
-      <label for="toggle-edges">Tampilkan Garis Atap LOD 2</label>
+    <!-- Pengaturan Geometri -->
+    <div class="control-group">
+      <label for="up-axis">Sumbu Vertikal OBJ:</label>
+      <select id="up-axis">
+        <option value="z-up" selected>Z-Up (QGIS / Roofer / CityEngine)</option>
+        <option value="y-up">Y-Up (Blender / Three.js)</option>
+      </select>
+    </div>
+
+    <!-- Upload OBJ & MTL Lain -->
+    <div id="drop-zone" class="drop-zone">
+      <input type="file" id="file-input" accept=".obj,.mtl" multiple hidden />
+      <p><strong>Ganti File .OBJ / .MTL</strong></p>
+      <small>Tarik file baru ke sini</small>
     </div>
 
     <button id="btn-zoom" class="btn-primary">🎯 Zoom to Object 3D</button>
+
+    <!-- Kotak Info Query Klik Bangunan -->
+    <div id="query-box" class="query-box hidden">
+      <div class="query-header">
+        <strong>Info Objek Terpilih</strong>
+        <button id="close-query" type="button">×</button>
+      </div>
+      <div id="query-content" class="query-content"></div>
+    </div>
   </aside>
 
   <!-- Switcher Base Map -->

@@ -1,14 +1,14 @@
-// 1. Definisi Proyeksi WGS 84 / UTM Zone 50S (EPSG:32750) untuk IKN
+// 1. Proyeksi WGS 84 / UTM Zone 50S (EPSG:32750) untuk IKN
 proj4.defs("EPSG:32750", "+proj=utm +zone=50 +south +datum=WGS84 +units=m +no_defs");
 
 const IKN_DEFAULT_LONLAT = [116.7085, -0.9625];
 let currentAnchorLonLat = [...IKN_DEFAULT_LONLAT];
 let currentBounds = null;
-let loadedObject = null;
 let rawLoadedObject = null;
-const edgeLinesGroup = new THREE.Group();
+let isBuildingVisible = true;
+let selectedMesh = null;
 
-// 2. Gaya Peta Dasar Google Satellite, Hybrid, & OSM
+// 2. Gaya Peta Dasar
 const BASEMAPS = {
   satellite: {
     version: 8,
@@ -48,32 +48,40 @@ const BASEMAPS = {
   }
 };
 
-// 3. Inisialisasi Peta MapLibre
+// 3. Inisialisasi Peta MapLibre dengan Kontrol POV 3D Penuh
 const map = new maplibregl.Map({
   container: 'map',
   style: BASEMAPS.satellite,
   center: IKN_DEFAULT_LONLAT,
-  zoom: 15,
-  pitch: 55,
-  bearing: -20,
+  zoom: 16,
+  pitch: 60,        // Sudut miring 3D awal
+  bearing: -25,     // Rotasi kamera 3D awal
+  maxPitch: 85,     // Bisa dimiringkan hingga sudut pandang mendatar (POV 3D penuh)
+  dragRotate: true, // Klik kanan + geser untuk memutar & memiringkan kamera 3D
+  touchPitch: true,
   antialias: true
 });
 
-map.addControl(new maplibregl.NavigationControl(), 'bottom-right');
+map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
 
 // 4. Setup Three.js Scene & Custom Layer
 const scene = new THREE.Scene();
 const camera = new THREE.Camera();
 let renderer;
 
-scene.add(new THREE.AmbientLight(0xffffff, 0.8));
-const dirLight = new THREE.DirectionalLight(0xfff5e4, 1.2);
-dirLight.position.set(150, -120, 300);
-scene.add(dirLight);
+scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+const dirLight1 = new THREE.DirectionalLight(0xfff5e4, 1.1);
+dirLight1.position.set(180, 250, 150);
+scene.add(dirLight1);
+
+const dirLight2 = new THREE.DirectionalLight(0xcbd5e1, 0.5);
+dirLight2.position.set(-150, 100, -120);
+scene.add(dirLight2);
 
 const modelContainer = new THREE.Group();
 scene.add(modelContainer);
-scene.add(edgeLinesGroup);
+
+let lastViewProjMatrix = new THREE.Matrix4();
 
 const custom3DLayer = {
   id: 'ikn-lod2-layer',
@@ -90,13 +98,10 @@ const custom3DLayer = {
   },
 
   render(gl, matrix) {
-    if (!loadedObject) return;
+    if (!isBuildingVisible || modelContainer.children.length === 0) return;
 
-    const elevOffset = parseFloat(document.getElementById('elev-slider').value) || 0;
-    const mercatorCoord = maplibregl.MercatorCoordinate.fromLngLat(
-      currentAnchorLonLat,
-      elevOffset
-    );
+    // Elevasi dikunci tepat di 0 (menempel di permukaan peta)
+    const mercatorCoord = maplibregl.MercatorCoordinate.fromLngLat(currentAnchorLonLat, 0);
     const meterScale = mercatorCoord.meterInMercatorCoordinateUnits();
 
     const rotationX = new THREE.Matrix4().makeRotationAxis(
@@ -111,53 +116,75 @@ const custom3DLayer = {
       .multiply(rotationX);
 
     camera.projectionMatrix = m.multiply(l);
+    lastViewProjMatrix.copy(camera.projectionMatrix);
+
     renderer.resetState();
     renderer.render(scene, camera);
   }
 };
 
-// 5. Fungsi Pemrosesan Geometri & Konversi UTM 50S ke Lat/Lon
+// 5. Bangun Model 3D & Pastikan Menempel Sempurna di Tanah (Ground Clamp Z=0)
 function buildModelOnMap(sourceObj) {
-  while (modelContainer.children.length > 0) modelContainer.remove(modelContainer.children[0]);
-  while (edgeLinesGroup.children.length > 0) edgeLinesGroup.remove(edgeLinesGroup.children[0]);
+  while (modelContainer.children.length > 0) {
+    modelContainer.remove(modelContainer.children[0]);
+  }
+  selectedMesh = null;
+  document.getElementById('query-box').classList.add('hidden');
 
   const object = sourceObj.clone(true);
-  const coordMode = document.getElementById('coord-mode').value;
   const upAxis = document.getElementById('up-axis').value;
   const opacityVal = parseInt(document.getElementById('opacity-slider').value, 10) / 100;
-  const showEdges = document.getElementById('toggle-edges').checked;
 
-  const rawBox = new THREE.Box3().setFromObject(object);
-  const center = rawBox.getCenter(new THREE.Vector3());
+  // Hitung bounding box awal untuk mengetahui posisi UTM asli
+  const initialBox = new THREE.Box3().setFromObject(object);
+  const initialCenter = initialBox.getCenter(new THREE.Vector3());
 
-  // Deteksi koordinat UTM Zone 50S (Easting ~400.000-500.000, Northing ~9.800.000-9.950.000)
-  if (coordMode === 'utm50s' && center.x > 100000 && Math.abs(center.y) > 1000000) {
-    const easting = center.x;
-    const northing = upAxis === 'z-up' ? center.y : -center.z;
+  if (initialCenter.x > 100000 && Math.abs(initialCenter.y) > 1000000) {
+    const easting = initialCenter.x;
+    const northing = upAxis === 'z-up' ? initialCenter.y : -initialCenter.z;
     const [lon, lat] = proj4("EPSG:32750", "EPSG:4326", [easting, northing]);
     currentAnchorLonLat = [lon, lat];
   } else {
     currentAnchorLonLat = [...IKN_DEFAULT_LONLAT];
   }
 
+  // Langkah A: Pindahkan ke pusat lokal (0,0,0) dan rotasi sumbu dulu
+  let meshIndex = 1;
   object.traverse((child) => {
     if (child.isMesh) {
       child.geometry = child.geometry.clone();
       child.frustumCulled = false;
 
       if (upAxis === 'z-up') {
-        child.geometry.translate(-center.x, -center.y, -rawBox.min.z);
+        child.geometry.translate(-initialCenter.x, -initialCenter.y, -initialCenter.z);
         child.geometry.rotateX(-Math.PI / 2);
       } else {
-        child.geometry.translate(-center.x, -rawBox.min.y, -center.z);
+        child.geometry.translate(-initialCenter.x, -initialCenter.y, -initialCenter.z);
       }
 
       child.geometry.computeVertexNormals();
+      child.userData.buildingId = child.name || `Bangunan_LOD2_${meshIndex++}`;
+    }
+  });
+
+  // Langkah B: Hitung ulang bounding box SETELAH rotasi agar titik terendah (min.y) akurat 100%
+  const rotatedBox = new THREE.Box3().setFromObject(object);
+  const groundOffsetY = -rotatedBox.min.y; // Jarak persis untuk menempelkan alas ke tanah (Y = 0)
+
+  object.traverse((child) => {
+    if (child.isMesh) {
+      child.geometry.translate(0, groundOffsetY, 0);
+      child.geometry.computeBoundingBox();
+
+      const mBox = child.geometry.boundingBox;
+      const mSize = new THREE.Vector3();
+      mBox.getSize(mSize);
+      child.userData.dimensions = `${mSize.x.toFixed(1)}m × ${mSize.z.toFixed(1)}m (Tinggi: ${mSize.y.toFixed(1)}m)`;
 
       if (!child.material || Array.isArray(child.material)) {
         child.material = new THREE.MeshStandardMaterial({
           color: 0xf1f5f9,
-          roughness: 0.5,
+          roughness: 0.55,
           metalness: 0.1,
           transparent: true,
           opacity: opacityVal,
@@ -169,11 +196,11 @@ function buildModelOnMap(sourceObj) {
         child.material.opacity = opacityVal;
         child.material.side = THREE.DoubleSide;
       }
+      child.userData.originalColor = child.material.color.getHex();
     }
   });
 
   modelContainer.add(object);
-  loadedObject = object;
 
   const finalBox = new THREE.Box3().setFromObject(modelContainer);
   const size = finalBox.getSize(new THREE.Vector3());
@@ -186,22 +213,67 @@ function buildModelOnMap(sourceObj) {
   ];
 
   document.getElementById('status-bar').innerText =
-    `IKN (${currentAnchorLonLat[1].toFixed(5)}, ${currentAnchorLonLat[0].toFixed(5)}) | Ukuran: ${size.x.toFixed(1)}m × ${size.z.toFixed(1)}m`;
+    `IKN (${currentAnchorLonLat[1].toFixed(5)}, ${currentAnchorLonLat[0].toFixed(5)}) • Klik bangunan untuk info`;
 
+  map.triggerRepaint();
   zoomToModel();
 }
 
 function zoomToModel() {
   if (!currentBounds) return;
   map.fitBounds(currentBounds, {
-    padding: 100,
-    pitch: 60,
+    padding: 110,
+    pitch: 62,
     bearing: -25,
-    duration: 1500
+    duration: 1200
   });
 }
 
-// 6. Otomatis Memuat File "hasil_roofer_fixed 2.obj" dari Repository GitHub
+// 6. Query Klik Bangunan di Layar 3D (Raycasting)
+map.on('click', (e) => {
+  if (!isBuildingVisible || modelContainer.children.length === 0) return;
+
+  const rect = map.getCanvas().getBoundingClientRect();
+  const ndcX = ((e.point.x) / rect.width) * 2 - 1;
+  const ndcY = -((e.point.y) / rect.height) * 2 + 1;
+
+  const invMatrix = new THREE.Matrix4().copy(lastViewProjMatrix).invert();
+  const nearPoint = new THREE.Vector3(ndcX, ndcY, -1).applyMatrix4(invMatrix);
+  const farPoint = new THREE.Vector3(ndcX, ndcY, 1).applyMatrix4(invMatrix);
+  const direction = farPoint.sub(nearPoint).normalize();
+
+  const raycaster = new THREE.Raycaster(nearPoint, direction);
+  const intersects = raycaster.intersectObjects(modelContainer.children, true);
+
+  // Kembalikan warna mesh sebelumnya
+  if (selectedMesh && selectedMesh.material) {
+    selectedMesh.material.color.setHex(selectedMesh.userData.originalColor);
+    selectedMesh = null;
+  }
+
+  if (intersects.length > 0) {
+    const hit = intersects[0].object;
+    if (hit.isMesh) {
+      selectedMesh = hit;
+      hit.material.color.setHex(0x38bdf8); // Sorot warna biru cerah saat diklik
+
+      const queryBox = document.getElementById('query-box');
+      const queryContent = document.getElementById('query-content');
+      queryContent.innerHTML = `
+        <b>Nama / ID:</b> ${hit.userData.buildingId}<br>
+        <b>Dimensi:</b> ${hit.userData.dimensions}<br>
+        <b>Koordinat:</b> ${e.lngLat.lat.toFixed(6)}, ${e.lngLat.lng.toFixed(6)}
+      `;
+      queryBox.classList.remove('hidden');
+    }
+  } else {
+    document.getElementById('query-box').classList.add('hidden');
+  }
+
+  map.triggerRepaint();
+});
+
+// 7. Muat Otomatis File "hasil_roofer_fixed 2.obj"
 function loadDefaultIKNFile() {
   document.getElementById('status-bar').innerText = 'Memuat hasil_roofer_fixed 2.obj...';
   const loader = new THREE.OBJLoader();
@@ -212,23 +284,19 @@ function loadDefaultIKNFile() {
       buildModelOnMap(rawLoadedObject);
     },
     undefined,
-    (err) => {
-      console.error(err);
-      document.getElementById('status-bar').innerText = 'Siap. Silakan tarik file .OBJ ke kotak upload.';
+    () => {
+      document.getElementById('status-bar').innerText = 'Siap. Tarik file .OBJ ke kotak upload.';
     }
   );
 }
 
-// 7. Upload Manual File .OBJ & .MTL
+// 8. Upload File .OBJ & .MTL
 async function handleFiles(fileList) {
   const files = Array.from(fileList);
   const objFile = files.find((f) => f.name.toLowerCase().endsWith('.obj'));
   const mtlFile = files.find((f) => f.name.toLowerCase().endsWith('.mtl'));
 
-  if (!objFile) {
-    alert('Harap pilih file berekstensi .obj');
-    return;
-  }
+  if (!objFile) return;
 
   document.getElementById('status-bar').innerText = `Memuat ${objFile.name}...`;
   const objText = await objFile.text();
@@ -246,7 +314,7 @@ async function handleFiles(fileList) {
   buildModelOnMap(rawLoadedObject);
 }
 
-// 8. Event Listeners
+// 9. Event Listeners UI
 map.on('style.load', () => {
   if (!map.getLayer('ikn-lod2-layer')) {
     map.addLayer(custom3DLayer);
@@ -256,35 +324,45 @@ map.on('style.load', () => {
   }
 });
 
-const dropZone = document.getElementById('drop-zone');
-const fileInput = document.getElementById('file-input');
-
-dropZone.addEventListener('click', () => fileInput.click());
-fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
-
-dropZone.addEventListener('dragover', (e) => {
-  e.preventDefault();
-  dropZone.classList.add('dragover');
-});
-dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
-dropZone.addEventListener('drop', (e) => {
-  e.preventDefault();
-  dropZone.classList.remove('dragover');
-  handleFiles(e.dataTransfer.files);
+// Toggle Aktif / Nonaktifkan Bangunan
+document.getElementById('toggle-building').addEventListener('change', (e) => {
+  isBuildingVisible = e.target.checked;
+  if (!isBuildingVisible) {
+    document.getElementById('query-box').classList.add('hidden');
+  }
+  map.triggerRepaint();
 });
 
-document.getElementById('coord-mode').addEventListener('change', () => {
-  if (rawLoadedObject) buildModelOnMap(rawLoadedObject);
+// Preset Sudut Pandang POV 3D & 2D
+function setActivePovBtn(activeId) {
+  document.querySelectorAll('.btn-pov').forEach((b) => b.classList.remove('active'));
+  document.getElementById(activeId).classList.add('active');
+}
+
+document.getElementById('pov-3d-high').addEventListener('click', () => {
+  setActivePovBtn('pov-3d-high');
+  map.easeTo({ pitch: 60, bearing: -25, duration: 900 });
 });
+
+document.getElementById('pov-3d-low').addEventListener('click', () => {
+  setActivePovBtn('pov-3d-low');
+  map.easeTo({ pitch: 78, bearing: 35, zoom: Math.max(map.getZoom(), 17), duration: 900 });
+});
+
+document.getElementById('pov-2d').addEventListener('click', () => {
+  setActivePovBtn('pov-2d');
+  map.easeTo({ pitch: 0, bearing: 0, duration: 900 });
+});
+
+document.getElementById('close-query').addEventListener('click', () => {
+  document.getElementById('query-box').classList.add('hidden');
+});
+
 document.getElementById('up-axis').addEventListener('change', () => {
   if (rawLoadedObject) buildModelOnMap(rawLoadedObject);
 });
-document.getElementById('btn-zoom').addEventListener('click', zoomToModel);
 
-document.getElementById('elev-slider').addEventListener('input', (e) => {
-  document.getElementById('val-elev').innerText = e.target.value;
-  map.triggerRepaint();
-});
+document.getElementById('btn-zoom').addEventListener('click', zoomToModel);
 
 document.getElementById('opacity-slider').addEventListener('input', (e) => {
   const op = parseInt(e.target.value, 10) / 100;
@@ -295,10 +373,13 @@ document.getElementById('opacity-slider').addEventListener('input', (e) => {
   map.triggerRepaint();
 });
 
-document.getElementById('toggle-edges').addEventListener('change', (e) => {
-  edgeLinesGroup.visible = e.target.checked;
-  map.triggerRepaint();
-});
+const dropZone = document.getElementById('drop-zone');
+const fileInput = document.getElementById('file-input');
+dropZone.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+dropZone.addEventListener('drop', (e) => { e.preventDefault(); dropZone.classList.remove('dragover'); handleFiles(e.dataTransfer.files); });
 
 document.querySelectorAll('.basemap-switcher button').forEach((btn) => {
   btn.addEventListener('click', () => {
