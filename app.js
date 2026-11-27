@@ -9,7 +9,7 @@ let rawObjCache = null;
 let isBuildingVisible = true;
 let selectedMesh = null;
 
-// 2. Gaya Peta Dasar Google Satellite + 3D Terrain DEM (Tanpa Opsi Ganti Basemap)
+// 2. Gaya Peta Dasar Google Satellite + 3D Terrain DEM
 const GOOGLE_SATELLITE_3D_STYLE = {
   version: 8,
   sources: {
@@ -118,6 +118,37 @@ const custom3DLayer = {
   }
 };
 
+// Fungsi bantu menghitung luas horizontal (tapak X-Z) dari geometri mesh
+function computeHorizontalFootprintArea(geometry) {
+  const pos = geometry.attributes.position;
+  if (!pos) return 0;
+
+  let totalUpwardArea = 0;
+  const index = geometry.index;
+  const triCount = index ? index.count / 3 : pos.count / 3;
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = index ? index.getX(t * 3) : t * 3;
+    const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+    const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0);
+    const x1 = pos.getX(i1), y1 = pos.getY(i1), z1 = pos.getZ(i1);
+    const x2 = pos.getX(i2), y2 = pos.getY(i2), z2 = pos.getZ(i2);
+
+    // Hitung vektor normal Y untuk memastikan hanya bidang atap/lantai (bukan dinding vertikal) yang dihitung
+    const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+    const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+    const ny = uz * vx - ux * vz; // Komponen Y dari cross product (u x v)
+
+    // Hanya hitung segitiga yang menghadap ke atas (atap LOD 2), ny > 0
+    if (ny > 0.001) {
+      totalUpwardArea += 0.5 * ny;
+    }
+  }
+  return totalUpwardArea;
+}
+
 // 5. Bangun Model & Tempelkan Setiap Bagian ke Kontur Tanah Aslinya
 function buildModelOnMap(sourceObj) {
   while (modelContainer.children.length > 0) {
@@ -158,8 +189,8 @@ function buildModelOnMap(sourceObj) {
       const globalMinY = mBox.min.y;
       const isSingleMergedMesh = (object.children.length === 1);
 
-      // Simpan peta tinggi puncak bangunan per sel grid 15x15m untuk info tinggi bangunan saat diklik
       const cellRoofHeight = new Map();
+      const cellFootprintArea = new Map();
 
       if (isSingleMergedMesh && posAttr) {
         const elevCache = new Map();
@@ -195,6 +226,29 @@ function buildModelOnMap(sourceObj) {
           cellRoofHeight.set(cKey, Math.max(0, maxVal - minVal));
         });
 
+        // Hitung luas atap/tapak per sel grid untuk mesh gabungan
+        const index = child.geometry.index;
+        const triCount = index ? index.count / 3 : posAttr.count / 3;
+        for (let t = 0; t < triCount; t++) {
+          const i0 = index ? index.getX(t * 3) : t * 3;
+          const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+          const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+          const x0 = posAttr.getX(i0), z0 = posAttr.getZ(i0);
+          const x1 = posAttr.getX(i1), z1 = posAttr.getZ(i1);
+          const x2 = posAttr.getX(i2), z2 = posAttr.getZ(i2);
+
+          const ny = (z1 - z0) * (x2 - x0) - (x1 - x0) * (z2 - z0);
+          if (ny > 0.001) {
+            const avgX = (x0 + x1 + x2) / 3;
+            const avgZ = (z0 + z1 + z2) / 3;
+            const cx = Math.round(avgX / 15) * 15;
+            const cz = Math.round(avgZ / 15) * 15;
+            const cKey = `${cx},${cz}`;
+            cellFootprintArea.set(cKey, (cellFootprintArea.get(cKey) || 0) + 0.5 * ny);
+          }
+        }
+
         for (let i = 0; i < posAttr.count; i++) {
           const x = posAttr.getX(i);
           const y = posAttr.getY(i);
@@ -225,10 +279,15 @@ function buildModelOnMap(sourceObj) {
       const mSize = new THREE.Vector3();
       finalMeshBox.getSize(mSize);
 
+      // Hitung luas bangunan dari poligon atap/tapak, atau fallback ke luas bounding box
+      const computedArea = computeHorizontalFootprintArea(child.geometry);
+      const fallbackArea = mSize.x * mSize.z;
+
       child.userData.buildingId = child.name || `Bangunan_LOD2_${meshIndex++}`;
       child.userData.totalHeight = mSize.y;
-      child.userData.footprint = `${mSize.x.toFixed(1)}m × ${mSize.z.toFixed(1)}m`;
+      child.userData.totalArea = computedArea > 1 ? computedArea : fallbackArea;
       child.userData.cellRoofHeight = cellRoofHeight;
+      child.userData.cellFootprintArea = cellFootprintArea;
       child.userData.isMerged = isSingleMergedMesh;
       child.userData.terrainElev = anchorTerrainElev.toFixed(1);
 
@@ -257,7 +316,7 @@ function buildModelOnMap(sourceObj) {
   ];
 
   document.getElementById('status-bar').innerText =
-    `IKN (${currentAnchorLonLat[1].toFixed(5)}, ${currentAnchorLonLat[0].toFixed(5)}) • Klik bangunan untuk tinggi & detail`;
+    `IKN (${currentAnchorLonLat[1].toFixed(5)}, ${currentAnchorLonLat[0].toFixed(5)}) • Klik bangunan untuk tinggi, luas & detail`;
 
   map.triggerRepaint();
 }
@@ -272,7 +331,7 @@ function zoomToModel() {
   });
 }
 
-// 6. Query Klik Bangunan di Layar 3D (Menampilkan Tinggi Bangunan)
+// 6. Query Klik Bangunan di Layar 3D (Menampilkan Tinggi & Luas Bangunan)
 map.on('click', (e) => {
   if (!isBuildingVisible || modelContainer.children.length === 0) return;
 
@@ -301,14 +360,22 @@ map.on('click', (e) => {
       selectedMesh = hit;
       hit.material.color.setHex(0x38bdf8);
 
-      // Hitung tinggi bangunan di lokasi klik
       let buildingHeight = hit.userData.totalHeight;
+      let buildingArea = hit.userData.totalArea;
+
       if (hit.userData.isMerged && hit.userData.cellRoofHeight) {
         const cx = Math.round(hitPoint.x / 15) * 15;
         const cz = Math.round(hitPoint.z / 15) * 15;
-        const localHeight = hit.userData.cellRoofHeight.get(`${cx},${cz}`);
+        const cKey = `${cx},${cz}`;
+
+        const localHeight = hit.userData.cellRoofHeight.get(cKey);
         if (localHeight && localHeight > 0.5) {
           buildingHeight = localHeight;
+        }
+
+        const localArea = hit.userData.cellFootprintArea.get(cKey);
+        if (localArea && localArea > 1) {
+          buildingArea = localArea;
         }
       }
 
@@ -319,7 +386,8 @@ map.on('click', (e) => {
 
       document.getElementById('query-content').innerHTML = `
         <b>Nama / ID:</b> ${hit.userData.buildingId}<br>
-        <b>Tinggi Bangunan:</b> <span class="height-highlight">${buildingHeight.toFixed(2)} meter</span><br>
+        <b>Tinggi Bangunan:</b> <span class="height-highlight">${buildingHeight.toFixed(2)} m</span><br>
+        <b>Luas Bangunan:</b> <span class="height-highlight">${buildingArea.toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} m²</span><br>
         <b>Elevasi Tanah:</b> ${elevStr}<br>
         <b>Koordinat:</b> ${e.lngLat.lat.toFixed(6)}, ${e.lngLat.lng.toFixed(6)}
       `;
