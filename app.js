@@ -56,17 +56,20 @@ const map = new maplibregl.Map({
 
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
 
-// 4. Setup Three.js Scene & Pencahayaan Dinamis
+// 4. Setup Three.js Scene, Pencahayaan Dinamis, & Bayangan Tanah
 const scene = new THREE.Scene();
 const camera = new THREE.Camera();
 let renderer = null;
 
+// Cahaya ambient lembut agar sisi bayangan bangunan terlihat kontras
 scene.add(new THREE.AmbientLight(0xdbeafe, 0.45));
 
+// Cahaya utama (key light) yang bergerak mengikuti sudut kamera
 const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
 sunLight.position.set(200, 260, 150);
 scene.add(sunLight);
 
+// Cahaya pantulan belakang (rim/fill light)
 const rimLight = new THREE.DirectionalLight(0x64748b, 0.35);
 rimLight.position.set(-180, 90, -160);
 scene.add(rimLight);
@@ -74,13 +77,17 @@ scene.add(rimLight);
 const modelContainer = new THREE.Group();
 scene.add(modelContainer);
 
+// Mesh bayangan proyeksi (drop shadow) yang bergerak dinamis di atas tanah
 let groundShadowMesh = null;
+
 let lastViewProjMatrix = new THREE.Matrix4();
 
+// Sinkronkan posisi matahari & pergeseran bayangan berdasarkan arah kamera (bearing & pitch)
 function updateCameraDependentLighting() {
   const bearingRad = (map.getBearing() * Math.PI) / 180;
   const pitchRad = (map.getPitch() * Math.PI) / 180;
 
+  // Sudut cahaya bergeser miring +40° dari arah pandang kamera agar menghasilkan efek relief & bayangan sisi yang jelas
   const lightAngle = bearingRad + (Math.PI / 4.5);
   const sunElevation = Math.max(120, 300 - pitchRad * 110);
   const radius = 260;
@@ -91,6 +98,7 @@ function updateCameraDependentLighting() {
   sunLight.position.set(lx, sunElevation, lz);
   rimLight.position.set(-lx * 0.8, 100, -lz * 0.8);
 
+  // Geser bayangan dasar di permukaan tanah berlawanan dengan arah cahaya kamera
   if (groundShadowMesh) {
     const shadowShift = 6 + (pitchRad * 8);
     groundShadowMesh.position.set(
@@ -150,90 +158,20 @@ const custom3DLayer = {
   }
 };
 
-// Memecah mesh gabungan menjadi bangunan-bangunan utuh berdasarkan konektivitas vertex
-function extractConnectedBuildings(geometry) {
-  const pos = geometry.attributes.position;
-  const index = geometry.index;
-  const triCount = index ? index.count / 3 : pos.count / 3;
-
-  const vertToTris = new Map();
-  const getVertKey = (vIdx) => {
-    const x = Math.round(pos.getX(vIdx) * 20);
-    const y = Math.round(pos.getY(vIdx) * 20);
-    const z = Math.round(pos.getZ(vIdx) * 20);
-    return `${x},${y},${z}`;
-  };
-
-  const triVerts = new Array(triCount);
-  for (let t = 0; t < triCount; t++) {
-    const i0 = index ? index.getX(t * 3) : t * 3;
-    const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
-    const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
-    const keys = [getVertKey(i0), getVertKey(i1), getVertKey(i2)];
-    triVerts[t] = { indices: [i0, i1, i2], keys };
-
-    for (const k of keys) {
-      if (!vertToTris.has(k)) vertToTris.set(k, []);
-      vertToTris.get(k).push(t);
-    }
-  }
-
-  const visited = new Uint8Array(triCount);
-  const components = [];
-
-  for (let t = 0; t < triCount; t++) {
-    if (visited[t]) continue;
-    visited[t] = 1;
-    const queue = [t];
-    const compTris = [];
-
-    while (queue.length > 0) {
-      const curr = queue.pop();
-      compTris.push(curr);
-      for (const k of triVerts[curr].keys) {
-        const neighbors = vertToTris.get(k);
-        for (let n = 0; n < neighbors.length; n++) {
-          const nb = neighbors[n];
-          if (!visited[nb]) {
-            visited[nb] = 1;
-            queue.push(nb);
-          }
-        }
-      }
-    }
-
-    const subPositions = new Float32Array(compTris.length * 9);
-    for (let i = 0; i < compTris.length; i++) {
-      const [i0, i1, i2] = triVerts[compTris[i]].indices;
-      const base = i * 9;
-      subPositions[base]     = pos.getX(i0);
-      subPositions[base + 1] = pos.getY(i0);
-      subPositions[base + 2] = pos.getZ(i0);
-      subPositions[base + 3] = pos.getX(i1);
-      subPositions[base + 4] = pos.getY(i1);
-      subPositions[base + 5] = pos.getZ(i1);
-      subPositions[base + 6] = pos.getX(i2);
-      subPositions[base + 7] = pos.getY(i2);
-      subPositions[base + 8] = pos.getZ(i2);
-    }
-
-    const subGeo = new THREE.BufferGeometry();
-    subGeo.setAttribute('position', new THREE.BufferAttribute(subPositions, 3));
-    components.push(subGeo);
-  }
-
-  return components;
-}
-
+// Fungsi bantu menghitung luas horizontal (tapak X-Z)
 function computeHorizontalFootprintArea(geometry) {
   const pos = geometry.attributes.position;
   if (!pos) return 0;
 
   let totalUpwardArea = 0;
-  const triCount = pos.count / 3;
+  const index = geometry.index;
+  const triCount = index ? index.count / 3 : pos.count / 3;
 
   for (let t = 0; t < triCount; t++) {
-    const i0 = t * 3, i1 = t * 3 + 1, i2 = t * 3 + 2;
+    const i0 = index ? index.getX(t * 3) : t * 3;
+    const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
     const x0 = pos.getX(i0), z0 = pos.getZ(i0);
     const x1 = pos.getX(i1), z1 = pos.getZ(i1);
     const x2 = pos.getX(i2), z2 = pos.getZ(i2);
@@ -271,96 +209,168 @@ function buildModelOnMap(sourceObj) {
   const meterPerDegLon = 111320 * Math.cos(currentAnchorLonLat[1] * Math.PI / 180);
   const meterPerDegLat = 110540;
   const opacityVal = parseInt(document.getElementById('opacity-slider').value, 10) / 100;
-
-  const buildingsGroup = new THREE.Group();
-  let buildingCounter = 1;
+  let meshIndex = 1;
 
   object.traverse((child) => {
     if (child.isMesh) {
-      const geo = child.geometry.clone();
-      geo.translate(-initialCenter.x, -initialCenter.y, -initialCenter.z);
-      geo.rotateX(-Math.PI / 2);
+      child.geometry = child.geometry.clone();
+      child.frustumCulled = false;
 
-      const individualGeos = extractConnectedBuildings(geo);
+      child.geometry.translate(-initialCenter.x, -initialCenter.y, -initialCenter.z);
+      child.geometry.rotateX(-Math.PI / 2);
+      child.geometry.computeBoundingBox();
 
-      individualGeos.forEach((bGeo) => {
-        bGeo.computeBoundingBox();
-        const bBox = bGeo.boundingBox;
-        const bCenter = new THREE.Vector3();
-        bBox.getCenter(bCenter);
+      const posAttr = child.geometry.attributes.position;
+      const mBox = child.geometry.boundingBox;
+      const globalMinY = mBox.min.y;
+      const isSingleMergedMesh = (object.children.length === 1);
 
-        const bLon = currentAnchorLonLat[0] + (bCenter.x / meterPerDegLon);
-        const bLat = currentAnchorLonLat[1] - (bCenter.z / meterPerDegLat);
+      const cellRoofHeight = new Map();
+      const cellFootprintArea = new Map();
 
-        const bElev = map.queryTerrainElevation([bLon, bLat]);
-        const validTerrainElev = (bElev !== null && !isNaN(bElev)) ? bElev : anchorTerrainElev;
-        const deltaY = validTerrainElev - anchorTerrainElev;
-
-        // Tempelkan alas bangunan utuh ini persis ke permukaan tanah pusatnya
-        bGeo.translate(0, -bBox.min.y + deltaY - 0.3, 0);
-        bGeo.computeBoundingBox();
-        bGeo.computeVertexNormals();
-
-        const finalBox = bGeo.boundingBox;
-        const bSize = new THREE.Vector3();
-        finalBox.getSize(bSize);
-
-        const computedArea = computeHorizontalFootprintArea(bGeo);
-        const fallbackArea = bSize.x * bSize.z;
-
-        const mat = new THREE.MeshStandardMaterial({
-          color: 0xf8fafc,
-          roughness: 0.55,
-          metalness: 0.1,
-          transparent: true,
-          opacity: opacityVal,
-          side: THREE.DoubleSide
-        });
-
-        const mesh = new THREE.Mesh(bGeo, mat);
-        mesh.frustumCulled = false;
-        mesh.userData = {
-          buildingId: `Bangunan_IKN_${buildingCounter++}`,
-          height: bSize.y,
-          area: computedArea > 1 ? computedArea : fallbackArea,
-          centerLat: bLat,
-          centerLon: bLon,
-          originalColor: 0xf8fafc
+      if (isSingleMergedMesh && posAttr) {
+        const elevCache = new Map();
+        const getLocalDeltaY = (x, z) => {
+          const key = `${x},${z}`;
+          if (!elevCache.has(key)) {
+            const lon = currentAnchorLonLat[0] + (x / meterPerDegLon);
+            const lat = currentAnchorLonLat[1] - (z / meterPerDegLat);
+            const elev = map.queryTerrainElevation([lon, lat]);
+            const delta = (elev !== null && !isNaN(elev)) ? (elev - anchorTerrainElev) : 0;
+            elevCache.set(key, delta);
+          }
+          return elevCache.get(key);
         };
 
-        buildingsGroup.add(mesh);
+        const cellMinY = new Map();
+        const cellMaxY = new Map();
+
+        for (let i = 0; i < posAttr.count; i++) {
+          const x = posAttr.getX(i);
+          const y = posAttr.getY(i);
+          const z = posAttr.getZ(i);
+          const cx = Math.round(x / 15) * 15;
+          const cz = Math.round(z / 15) * 15;
+          const cKey = `${cx},${cz}`;
+
+          if (!cellMinY.has(cKey) || y < cellMinY.get(cKey)) cellMinY.set(cKey, y);
+          if (!cellMaxY.has(cKey) || y > cellMaxY.get(cKey)) cellMaxY.set(cKey, y);
+        }
+
+        cellMinY.forEach((minVal, cKey) => {
+          const maxVal = cellMaxY.get(cKey) ?? minVal;
+          cellRoofHeight.set(cKey, Math.max(0, maxVal - minVal));
+        });
+
+        const index = child.geometry.index;
+        const triCount = index ? index.count / 3 : posAttr.count / 3;
+        for (let t = 0; t < triCount; t++) {
+          const i0 = index ? index.getX(t * 3) : t * 3;
+          const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+          const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+          const x0 = posAttr.getX(i0), z0 = posAttr.getZ(i0);
+          const x1 = posAttr.getX(i1), z1 = posAttr.getZ(i1);
+          const x2 = posAttr.getX(i2), z2 = posAttr.getZ(i2);
+
+          const ny = (z1 - z0) * (x2 - x0) - (x1 - x0) * (z2 - z0);
+          if (ny > 0.001) {
+            const avgX = (x0 + x1 + x2) / 3;
+            const avgZ = (z0 + z1 + z2) / 3;
+            const cx = Math.round(avgX / 15) * 15;
+            const cz = Math.round(avgZ / 15) * 15;
+            const cKey = `${cx},${cz}`;
+            cellFootprintArea.set(cKey, (cellFootprintArea.get(cKey) || 0) + 0.5 * ny);
+          }
+        }
+
+        for (let i = 0; i < posAttr.count; i++) {
+          const x = posAttr.getX(i);
+          const y = posAttr.getY(i);
+          const z = posAttr.getZ(i);
+          const cx = Math.round(x / 15) * 15;
+          const cz = Math.round(z / 15) * 15;
+          const localBaseY = cellMinY.get(`${cx},${cz}`) ?? globalMinY;
+          const terrainDelta = getLocalDeltaY(cx, cz);
+
+          posAttr.setY(i, (y - localBaseY) + terrainDelta - 0.3);
+        }
+        posAttr.needsUpdate = true;
+      } else {
+        const mCenter = new THREE.Vector3();
+        mBox.getCenter(mCenter);
+        const childLon = currentAnchorLonLat[0] + (mCenter.x / meterPerDegLon);
+        const childLat = currentAnchorLonLat[1] - (mCenter.z / meterPerDegLat);
+        const childElev = map.queryTerrainElevation([childLon, childLat]);
+        const deltaY = (childElev !== null && !isNaN(childElev)) ? (childElev - anchorTerrainElev) : 0;
+
+        child.geometry.translate(0, -globalMinY + deltaY - 0.3, 0);
+      }
+
+      child.geometry.computeBoundingBox();
+      child.geometry.computeVertexNormals();
+
+      const finalMeshBox = child.geometry.boundingBox;
+      const mSize = new THREE.Vector3();
+      finalMeshBox.getSize(mSize);
+
+      const computedArea = computeHorizontalFootprintArea(child.geometry);
+      const fallbackArea = mSize.x * mSize.z;
+
+      child.userData.buildingId = child.name || `Bangunan_LOD2_${meshIndex++}`;
+      child.userData.totalHeight = mSize.y;
+      child.userData.totalArea = computedArea > 1 ? computedArea : fallbackArea;
+      child.userData.cellRoofHeight = cellRoofHeight;
+      child.userData.cellFootprintArea = cellFootprintArea;
+      child.userData.isMerged = isSingleMergedMesh;
+      child.userData.terrainElev = anchorTerrainElev.toFixed(1);
+
+      child.material = new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        roughness: 0.55,
+        metalness: 0.1,
+        transparent: true,
+        opacity: opacityVal,
+        side: THREE.DoubleSide
       });
+      child.userData.originalColor = child.material.color.getHex();
     }
   });
 
-  modelContainer.add(buildingsGroup);
+  modelContainer.add(object);
 
-  // Proyeksi bayangan tanah
+  // Buat proyeksi bayangan di permukaan tanah yang mengikuti kontur & bergerak dinamis sesuai kamera
+  const shadowGeo = new THREE.BufferGeometry();
   const shadowVertices = [];
-  buildingsGroup.children.forEach((mesh) => {
-    const pos = mesh.geometry.attributes.position;
-    const baseGroundY = mesh.geometry.boundingBox.min.y + 0.35;
-    const triCount = pos.count / 3;
+  object.traverse((child) => {
+    if (child.isMesh && child.geometry.attributes.position) {
+      const pos = child.geometry.attributes.position;
+      const index = child.geometry.index;
+      const triCount = index ? index.count / 3 : pos.count / 3;
+      for (let t = 0; t < triCount; t++) {
+        const i0 = index ? index.getX(t * 3) : t * 3;
+        const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+        const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
 
-    for (let t = 0; t < triCount; t++) {
-      const i0 = t * 3, i1 = t * 3 + 1, i2 = t * 3 + 2;
-      const x0 = pos.getX(i0), z0 = pos.getZ(i0);
-      const x1 = pos.getX(i1), z1 = pos.getZ(i1);
-      const x2 = pos.getX(i2), z2 = pos.getZ(i2);
+        const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0);
+        const x1 = pos.getX(i1), y1 = pos.getY(i1), z1 = pos.getZ(i1);
+        const x2 = pos.getX(i2), y2 = pos.getY(i2), z2 = pos.getZ(i2);
 
-      const ny = (z1 - z0) * (x2 - x0) - (x1 - x0) * (z2 - z0);
-      if (ny > 0.001) {
-        shadowVertices.push(
-          x0, baseGroundY, z0,
-          x1, baseGroundY, z1,
-          x2, baseGroundY, z2
-        );
+        const ny = (z1 - z0) * (x2 - x0) - (x1 - x0) * (z2 - z0);
+        if (ny > 0.001) {
+          // Proyeksikan tapak atap ke permukaan tanah lokal sebagai bayangan jatuh
+          const h0 = Math.max(0, y0);
+          shadowVertices.push(
+            x0, y0 - h0 + 0.15, z0,
+            x1, y1 - h0 + 0.15, z1,
+            x2, y2 - h0 + 0.15, z2
+          );
+        }
       }
     }
   });
 
   if (shadowVertices.length > 0) {
-    const shadowGeo = new THREE.BufferGeometry();
     shadowGeo.setAttribute('position', new THREE.Float32BufferAttribute(shadowVertices, 3));
     const shadowMat = new THREE.MeshBasicMaterial({
       color: 0x020617,
@@ -375,7 +385,7 @@ function buildModelOnMap(sourceObj) {
     modelContainer.add(groundShadowMesh);
   }
 
-  const finalBox = new THREE.Box3().setFromObject(buildingsGroup);
+  const finalBox = new THREE.Box3().setFromObject(modelContainer);
   const size = finalBox.getSize(new THREE.Vector3());
   const dLon = Math.max(size.x / 2, 20) / 111320;
   const dLat = Math.max(size.z / 2, 20) / 110540;
@@ -386,7 +396,7 @@ function buildModelOnMap(sourceObj) {
   ];
 
   document.getElementById('status-bar').innerText =
-    `IKN (${buildingsGroup.children.length} Bangunan Terdeteksi) • Klik bangunan untuk atribut`;
+    `IKN (${currentAnchorLonLat[1].toFixed(5)}, ${currentAnchorLonLat[0].toFixed(5)}) • Klik bangunan untuk tinggi, luas & detail`;
 
   map.triggerRepaint();
 }
@@ -402,7 +412,7 @@ function zoomToModel() {
   });
 }
 
-// 6. Kontrol Animasi Mode Drone Orbit
+// 6. Kontrol Animasi Mode Drone Orbit (Muterin Objek 360° Secara Halus)
 function startDroneOrbit() {
   stopDroneOrbit();
   isDroneOrbiting = true;
@@ -436,11 +446,12 @@ function stopDroneOrbit() {
   }
 }
 
+// Hentikan putaran otomatis jika pengguna menyentuh/menggeser peta secara manual
 map.on('mousedown', stopDroneOrbit);
 map.on('touchstart', stopDroneOrbit);
 map.on('wheel', stopDroneOrbit);
 
-// 7. Query Klik Bangunan (Tanpa Info Elevasi Tanah)
+// 7. Query Klik Bangunan di Layar 3D
 map.on('click', (e) => {
   if (!isBuildingVisible || modelContainer.children.length === 0) return;
 
@@ -461,21 +472,50 @@ map.on('click', (e) => {
     selectedMesh = null;
   }
 
+  // Abaikan mesh bayangan tanah saat klik
   const validHit = intersects.find((item) => item.object && !item.object.userData.isShadow);
 
-  if (validHit && validHit.object.isMesh) {
+  if (validHit) {
     const hit = validHit.object;
-    selectedMesh = hit;
-    hit.material.color.setHex(0x38bdf8);
+    const hitPoint = validHit.point;
 
-    const data = hit.userData;
-    document.getElementById('query-content').innerHTML = `
-      <b>Nama / ID:</b> ${data.buildingId}<br>
-      <b>Tinggi Bangunan:</b> <span class="height-highlight">${data.height.toFixed(2)} m</span><br>
-      <b>Luas Bangunan:</b> <span class="height-highlight">${data.area.toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} m²</span><br>
-      <b>Koordinat Pusat:</b> ${data.centerLat.toFixed(6)}, ${data.centerLon.toFixed(6)}
-    `;
-    document.getElementById('query-box').classList.remove('hidden');
+    if (hit.isMesh) {
+      selectedMesh = hit;
+      hit.material.color.setHex(0x38bdf8);
+
+      let buildingHeight = hit.userData.totalHeight;
+      let buildingArea = hit.userData.totalArea;
+
+      if (hit.userData.isMerged && hit.userData.cellRoofHeight) {
+        const cx = Math.round(hitPoint.x / 15) * 15;
+        const cz = Math.round(hitPoint.z / 15) * 15;
+        const cKey = `${cx},${cz}`;
+
+        const localHeight = hit.userData.cellRoofHeight.get(cKey);
+        if (localHeight && localHeight > 0.5) {
+          buildingHeight = localHeight;
+        }
+
+        const localArea = hit.userData.cellFootprintArea.get(cKey);
+        if (localArea && localArea > 1) {
+          buildingArea = localArea;
+        }
+      }
+
+      const clickElev = map.queryTerrainElevation(e.lngLat);
+      const elevStr = (clickElev !== null && !isNaN(clickElev))
+        ? `${clickElev.toFixed(1)} mdpl`
+        : `${hit.userData.terrainElev} mdpl`;
+
+      document.getElementById('query-content').innerHTML = `
+        <b>Nama / ID:</b> ${hit.userData.buildingId}<br>
+        <b>Tinggi Bangunan:</b> <span class="height-highlight">${buildingHeight.toFixed(2)} m</span><br>
+        <b>Luas Bangunan:</b> <span class="height-highlight">${buildingArea.toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} m²</span><br>
+        <b>Elevasi Tanah:</b> ${elevStr}<br>
+        <b>Koordinat:</b> ${e.lngLat.lat.toFixed(6)}, ${e.lngLat.lng.toFixed(6)}
+      `;
+      document.getElementById('query-box').classList.remove('hidden');
+    }
   } else {
     document.getElementById('query-box').classList.add('hidden');
   }
