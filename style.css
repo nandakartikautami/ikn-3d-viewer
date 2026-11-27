@@ -32,7 +32,7 @@ body, html {
   position: absolute;
   top: 16px;
   left: 16px;
-  width: 310px;
+  width: 315px;
   padding: 18px;
   z-index: 10;
   display: flex;
@@ -129,9 +129,9 @@ input:checked + .slider:before {
   color: #cbd5e1;
 }
 
-.pov-grid {
+.pov-grid-4 {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 6px;
 }
 
@@ -139,9 +139,9 @@ input:checked + .slider:before {
   background: rgba(30, 41, 59, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: #cbd5e1;
-  padding: 7px 4px;
+  padding: 8px 6px;
   border-radius: 8px;
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
   transition: 0.2s;

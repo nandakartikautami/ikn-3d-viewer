@@ -9,6 +9,10 @@ let rawObjCache = null;
 let isBuildingVisible = true;
 let selectedMesh = null;
 
+// Variabel kontrol mode Drone Orbit
+let isDroneOrbiting = false;
+let droneAnimationId = null;
+
 // 2. Gaya Peta Dasar Google Satellite + 3D Terrain DEM
 const GOOGLE_SATELLITE_3D_STYLE = {
   version: 8,
@@ -52,24 +56,58 @@ const map = new maplibregl.Map({
 
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
 
-// 4. Setup Three.js Scene & Custom Layer
+// 4. Setup Three.js Scene, Pencahayaan Dinamis, & Bayangan Tanah
 const scene = new THREE.Scene();
 const camera = new THREE.Camera();
 let renderer = null;
 
-scene.add(new THREE.AmbientLight(0xffffff, 0.72));
-const dirLight1 = new THREE.DirectionalLight(0xfffbeb, 1.15);
-dirLight1.position.set(180, 260, 140);
-scene.add(dirLight1);
+// Cahaya ambient lembut agar sisi bayangan bangunan terlihat kontras
+scene.add(new THREE.AmbientLight(0xdbeafe, 0.45));
 
-const dirLight2 = new THREE.DirectionalLight(0x94a3b8, 0.55);
-dirLight2.position.set(-160, 120, -140);
-scene.add(dirLight2);
+// Cahaya utama (key light) yang bergerak mengikuti sudut kamera
+const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
+sunLight.position.set(200, 260, 150);
+scene.add(sunLight);
+
+// Cahaya pantulan belakang (rim/fill light)
+const rimLight = new THREE.DirectionalLight(0x64748b, 0.35);
+rimLight.position.set(-180, 90, -160);
+scene.add(rimLight);
 
 const modelContainer = new THREE.Group();
 scene.add(modelContainer);
 
+// Mesh bayangan proyeksi (drop shadow) yang bergerak dinamis di atas tanah
+let groundShadowMesh = null;
+
 let lastViewProjMatrix = new THREE.Matrix4();
+
+// Sinkronkan posisi matahari & pergeseran bayangan berdasarkan arah kamera (bearing & pitch)
+function updateCameraDependentLighting() {
+  const bearingRad = (map.getBearing() * Math.PI) / 180;
+  const pitchRad = (map.getPitch() * Math.PI) / 180;
+
+  // Sudut cahaya bergeser miring +40° dari arah pandang kamera agar menghasilkan efek relief & bayangan sisi yang jelas
+  const lightAngle = bearingRad + (Math.PI / 4.5);
+  const sunElevation = Math.max(120, 300 - pitchRad * 110);
+  const radius = 260;
+
+  const lx = Math.sin(lightAngle) * radius;
+  const lz = Math.cos(lightAngle) * radius;
+
+  sunLight.position.set(lx, sunElevation, lz);
+  rimLight.position.set(-lx * 0.8, 100, -lz * 0.8);
+
+  // Geser bayangan dasar di permukaan tanah berlawanan dengan arah cahaya kamera
+  if (groundShadowMesh) {
+    const shadowShift = 6 + (pitchRad * 8);
+    groundShadowMesh.position.set(
+      -Math.sin(lightAngle) * shadowShift,
+      0.08,
+      -Math.cos(lightAngle) * shadowShift
+    );
+  }
+}
 
 const custom3DLayer = {
   id: 'ikn-lod2-layer',
@@ -87,6 +125,8 @@ const custom3DLayer = {
 
   render(gl, matrix) {
     if (!renderer || !isBuildingVisible || modelContainer.children.length === 0) return;
+
+    updateCameraDependentLighting();
 
     const liveElev = map.queryTerrainElevation(currentAnchorLonLat);
     if (liveElev !== null && !isNaN(liveElev)) {
@@ -118,7 +158,7 @@ const custom3DLayer = {
   }
 };
 
-// Fungsi bantu menghitung luas horizontal (tapak X-Z) dari geometri mesh
+// Fungsi bantu menghitung luas horizontal (tapak X-Z)
 function computeHorizontalFootprintArea(geometry) {
   const pos = geometry.attributes.position;
   if (!pos) return 0;
@@ -132,16 +172,11 @@ function computeHorizontalFootprintArea(geometry) {
     const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
     const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
 
-    const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0);
-    const x1 = pos.getX(i1), y1 = pos.getY(i1), z1 = pos.getZ(i1);
-    const x2 = pos.getX(i2), y2 = pos.getY(i2), z2 = pos.getZ(i2);
+    const x0 = pos.getX(i0), z0 = pos.getZ(i0);
+    const x1 = pos.getX(i1), z1 = pos.getZ(i1);
+    const x2 = pos.getX(i2), z2 = pos.getZ(i2);
 
-    // Hitung vektor normal Y untuk memastikan hanya bidang atap/lantai (bukan dinding vertikal) yang dihitung
-    const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
-    const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
-    const ny = uz * vx - ux * vz; // Komponen Y dari cross product (u x v)
-
-    // Hanya hitung segitiga yang menghadap ke atas (atap LOD 2), ny > 0
+    const ny = (z1 - z0) * (x2 - x0) - (x1 - x0) * (z2 - z0);
     if (ny > 0.001) {
       totalUpwardArea += 0.5 * ny;
     }
@@ -155,6 +190,7 @@ function buildModelOnMap(sourceObj) {
     modelContainer.remove(modelContainer.children[0]);
   }
   selectedMesh = null;
+  groundShadowMesh = null;
 
   const object = sourceObj.clone(true);
   const initialBox = new THREE.Box3().setFromObject(object);
@@ -226,7 +262,6 @@ function buildModelOnMap(sourceObj) {
           cellRoofHeight.set(cKey, Math.max(0, maxVal - minVal));
         });
 
-        // Hitung luas atap/tapak per sel grid untuk mesh gabungan
         const index = child.geometry.index;
         const triCount = index ? index.count / 3 : posAttr.count / 3;
         for (let t = 0; t < triCount; t++) {
@@ -279,7 +314,6 @@ function buildModelOnMap(sourceObj) {
       const mSize = new THREE.Vector3();
       finalMeshBox.getSize(mSize);
 
-      // Hitung luas bangunan dari poligon atap/tapak, atau fallback ke luas bounding box
       const computedArea = computeHorizontalFootprintArea(child.geometry);
       const fallbackArea = mSize.x * mSize.z;
 
@@ -293,8 +327,8 @@ function buildModelOnMap(sourceObj) {
 
       child.material = new THREE.MeshStandardMaterial({
         color: 0xf8fafc,
-        roughness: 0.5,
-        metalness: 0.12,
+        roughness: 0.55,
+        metalness: 0.1,
         transparent: true,
         opacity: opacityVal,
         side: THREE.DoubleSide
@@ -304,6 +338,52 @@ function buildModelOnMap(sourceObj) {
   });
 
   modelContainer.add(object);
+
+  // Buat proyeksi bayangan di permukaan tanah yang mengikuti kontur & bergerak dinamis sesuai kamera
+  const shadowGeo = new THREE.BufferGeometry();
+  const shadowVertices = [];
+  object.traverse((child) => {
+    if (child.isMesh && child.geometry.attributes.position) {
+      const pos = child.geometry.attributes.position;
+      const index = child.geometry.index;
+      const triCount = index ? index.count / 3 : pos.count / 3;
+      for (let t = 0; t < triCount; t++) {
+        const i0 = index ? index.getX(t * 3) : t * 3;
+        const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+        const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+        const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0);
+        const x1 = pos.getX(i1), y1 = pos.getY(i1), z1 = pos.getZ(i1);
+        const x2 = pos.getX(i2), y2 = pos.getY(i2), z2 = pos.getZ(i2);
+
+        const ny = (z1 - z0) * (x2 - x0) - (x1 - x0) * (z2 - z0);
+        if (ny > 0.001) {
+          // Proyeksikan tapak atap ke permukaan tanah lokal sebagai bayangan jatuh
+          const h0 = Math.max(0, y0);
+          shadowVertices.push(
+            x0, y0 - h0 + 0.15, z0,
+            x1, y1 - h0 + 0.15, z1,
+            x2, y2 - h0 + 0.15, z2
+          );
+        }
+      }
+    }
+  });
+
+  if (shadowVertices.length > 0) {
+    shadowGeo.setAttribute('position', new THREE.Float32BufferAttribute(shadowVertices, 3));
+    const shadowMat = new THREE.MeshBasicMaterial({
+      color: 0x020617,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+    groundShadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+    groundShadowMesh.frustumCulled = false;
+    groundShadowMesh.userData.isShadow = true;
+    modelContainer.add(groundShadowMesh);
+  }
 
   const finalBox = new THREE.Box3().setFromObject(modelContainer);
   const size = finalBox.getSize(new THREE.Vector3());
@@ -322,6 +402,7 @@ function buildModelOnMap(sourceObj) {
 }
 
 function zoomToModel() {
+  stopDroneOrbit();
   if (!currentBounds) return;
   map.fitBounds(currentBounds, {
     padding: 110,
@@ -331,7 +412,46 @@ function zoomToModel() {
   });
 }
 
-// 6. Query Klik Bangunan di Layar 3D (Menampilkan Tinggi & Luas Bangunan)
+// 6. Kontrol Animasi Mode Drone Orbit (Muterin Objek 360° Secara Halus)
+function startDroneOrbit() {
+  stopDroneOrbit();
+  isDroneOrbiting = true;
+
+  map.easeTo({
+    center: currentAnchorLonLat,
+    zoom: 17.8,
+    pitch: 68,
+    duration: 900
+  });
+
+  function animateOrbit() {
+    if (!isDroneOrbiting) return;
+    const nextBearing = (map.getBearing() + 0.28) % 360;
+    map.setBearing(nextBearing);
+    droneAnimationId = requestAnimationFrame(animateOrbit);
+  }
+
+  setTimeout(() => {
+    if (isDroneOrbiting) {
+      droneAnimationId = requestAnimationFrame(animateOrbit);
+    }
+  }, 920);
+}
+
+function stopDroneOrbit() {
+  isDroneOrbiting = false;
+  if (droneAnimationId) {
+    cancelAnimationFrame(droneAnimationId);
+    droneAnimationId = null;
+  }
+}
+
+// Hentikan putaran otomatis jika pengguna menyentuh/menggeser peta secara manual
+map.on('mousedown', stopDroneOrbit);
+map.on('touchstart', stopDroneOrbit);
+map.on('wheel', stopDroneOrbit);
+
+// 7. Query Klik Bangunan di Layar 3D
 map.on('click', (e) => {
   if (!isBuildingVisible || modelContainer.children.length === 0) return;
 
@@ -352,9 +472,12 @@ map.on('click', (e) => {
     selectedMesh = null;
   }
 
-  if (intersects.length > 0) {
-    const hit = intersects[0].object;
-    const hitPoint = intersects[0].point;
+  // Abaikan mesh bayangan tanah saat klik
+  const validHit = intersects.find((item) => item.object && !item.object.userData.isShadow);
+
+  if (validHit) {
+    const hit = validHit.object;
+    const hitPoint = validHit.point;
 
     if (hit.isMesh) {
       selectedMesh = hit;
@@ -400,7 +523,7 @@ map.on('click', (e) => {
   map.triggerRepaint();
 });
 
-// 7. Muat Otomatis File "hasil_roofer_fixed 2.obj"
+// 8. Muat Otomatis File "hasil_roofer_fixed 2.obj"
 function loadDefaultIKNFile() {
   document.getElementById('status-bar').innerText = 'Memuat model 3D & kontur tanah IKN...';
   const loader = new THREE.OBJLoader();
@@ -426,7 +549,7 @@ function loadDefaultIKNFile() {
   );
 }
 
-// 8. Event Listeners
+// 9. Event Listeners
 map.on('load', () => {
   if (!map.getLayer('ikn-lod2-layer')) {
     map.addLayer(custom3DLayer);
@@ -449,7 +572,13 @@ function setActivePovBtn(activeId) {
   document.getElementById(activeId).classList.add('active');
 }
 
+document.getElementById('pov-drone').addEventListener('click', () => {
+  setActivePovBtn('pov-drone');
+  startDroneOrbit();
+});
+
 document.getElementById('pov-street').addEventListener('click', () => {
+  stopDroneOrbit();
   setActivePovBtn('pov-street');
   map.easeTo({
     center: currentAnchorLonLat,
@@ -461,6 +590,7 @@ document.getElementById('pov-street').addEventListener('click', () => {
 });
 
 document.getElementById('pov-3d-high').addEventListener('click', () => {
+  stopDroneOrbit();
   setActivePovBtn('pov-3d-high');
   map.easeTo({
     pitch: 62,
@@ -471,6 +601,7 @@ document.getElementById('pov-3d-high').addEventListener('click', () => {
 });
 
 document.getElementById('pov-2d').addEventListener('click', () => {
+  stopDroneOrbit();
   setActivePovBtn('pov-2d');
   map.easeTo({
     pitch: 0,
@@ -492,7 +623,9 @@ document.getElementById('opacity-slider').addEventListener('input', (e) => {
   const op = parseInt(e.target.value, 10) / 100;
   document.getElementById('val-opacity').innerText = e.target.value;
   modelContainer.traverse((c) => {
-    if (c.isMesh && c.material) c.material.opacity = op;
+    if (c.isMesh && !c.userData.isShadow && c.material) {
+      c.material.opacity = op;
+    }
   });
   map.triggerRepaint();
 });
