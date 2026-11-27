@@ -61,15 +61,12 @@ const scene = new THREE.Scene();
 const camera = new THREE.Camera();
 let renderer = null;
 
-// Cahaya ambient lembut agar sisi bayangan bangunan terlihat kontras
 scene.add(new THREE.AmbientLight(0xdbeafe, 0.45));
 
-// Cahaya utama (key light) yang bergerak mengikuti sudut kamera
 const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
 sunLight.position.set(200, 260, 150);
 scene.add(sunLight);
 
-// Cahaya pantulan belakang (rim/fill light)
 const rimLight = new THREE.DirectionalLight(0x64748b, 0.35);
 rimLight.position.set(-180, 90, -160);
 scene.add(rimLight);
@@ -77,17 +74,13 @@ scene.add(rimLight);
 const modelContainer = new THREE.Group();
 scene.add(modelContainer);
 
-// Mesh bayangan proyeksi (drop shadow) yang bergerak dinamis di atas tanah
 let groundShadowMesh = null;
-
 let lastViewProjMatrix = new THREE.Matrix4();
 
-// Sinkronkan posisi matahari & pergeseran bayangan berdasarkan arah kamera (bearing & pitch)
 function updateCameraDependentLighting() {
   const bearingRad = (map.getBearing() * Math.PI) / 180;
   const pitchRad = (map.getPitch() * Math.PI) / 180;
 
-  // Sudut cahaya bergeser miring +40° dari arah pandang kamera agar menghasilkan efek relief & bayangan sisi yang jelas
   const lightAngle = bearingRad + (Math.PI / 4.5);
   const sunElevation = Math.max(120, 300 - pitchRad * 110);
   const radius = 260;
@@ -98,7 +91,6 @@ function updateCameraDependentLighting() {
   sunLight.position.set(lx, sunElevation, lz);
   rimLight.position.set(-lx * 0.8, 100, -lz * 0.8);
 
-  // Geser bayangan dasar di permukaan tanah berlawanan dengan arah cahaya kamera
   if (groundShadowMesh) {
     const shadowShift = 6 + (pitchRad * 8);
     groundShadowMesh.position.set(
@@ -158,7 +150,6 @@ const custom3DLayer = {
   }
 };
 
-// Fungsi bantu menghitung luas horizontal (tapak X-Z)
 function computeHorizontalFootprintArea(geometry) {
   const pos = geometry.attributes.position;
   if (!pos) return 0;
@@ -323,7 +314,6 @@ function buildModelOnMap(sourceObj) {
       child.userData.cellRoofHeight = cellRoofHeight;
       child.userData.cellFootprintArea = cellFootprintArea;
       child.userData.isMerged = isSingleMergedMesh;
-      child.userData.terrainElev = anchorTerrainElev.toFixed(1);
 
       child.material = new THREE.MeshStandardMaterial({
         color: 0xf8fafc,
@@ -339,7 +329,7 @@ function buildModelOnMap(sourceObj) {
 
   modelContainer.add(object);
 
-  // Buat proyeksi bayangan di permukaan tanah yang mengikuti kontur & bergerak dinamis sesuai kamera
+  // Proyeksi bayangan di permukaan tanah
   const shadowGeo = new THREE.BufferGeometry();
   const shadowVertices = [];
   object.traverse((child) => {
@@ -358,7 +348,6 @@ function buildModelOnMap(sourceObj) {
 
         const ny = (z1 - z0) * (x2 - x0) - (x1 - x0) * (z2 - z0);
         if (ny > 0.001) {
-          // Proyeksikan tapak atap ke permukaan tanah lokal sebagai bayangan jatuh
           const h0 = Math.max(0, y0);
           shadowVertices.push(
             x0, y0 - h0 + 0.15, z0,
@@ -412,7 +401,7 @@ function zoomToModel() {
   });
 }
 
-// 6. Kontrol Animasi Mode Drone Orbit (Muterin Objek 360° Secara Halus)
+// 6. Kontrol Animasi Mode Drone Orbit
 function startDroneOrbit() {
   stopDroneOrbit();
   isDroneOrbiting = true;
@@ -446,12 +435,11 @@ function stopDroneOrbit() {
   }
 }
 
-// Hentikan putaran otomatis jika pengguna menyentuh/menggeser peta secara manual
 map.on('mousedown', stopDroneOrbit);
 map.on('touchstart', stopDroneOrbit);
 map.on('wheel', stopDroneOrbit);
 
-// 7. Query Klik Bangunan di Layar 3D
+// 7. Query Klik Bangunan di Layar 3D (Tanpa Informasi Elevasi Tanah)
 map.on('click', (e) => {
   if (!isBuildingVisible || modelContainer.children.length === 0) return;
 
@@ -472,7 +460,6 @@ map.on('click', (e) => {
     selectedMesh = null;
   }
 
-  // Abaikan mesh bayangan tanah saat klik
   const validHit = intersects.find((item) => item.object && !item.object.userData.isShadow);
 
   if (validHit) {
@@ -502,16 +489,10 @@ map.on('click', (e) => {
         }
       }
 
-      const clickElev = map.queryTerrainElevation(e.lngLat);
-      const elevStr = (clickElev !== null && !isNaN(clickElev))
-        ? `${clickElev.toFixed(1)} mdpl`
-        : `${hit.userData.terrainElev} mdpl`;
-
       document.getElementById('query-content').innerHTML = `
         <b>Nama / ID:</b> ${hit.userData.buildingId}<br>
         <b>Tinggi Bangunan:</b> <span class="height-highlight">${buildingHeight.toFixed(2)} m</span><br>
         <b>Luas Bangunan:</b> <span class="height-highlight">${buildingArea.toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} m²</span><br>
-        <b>Elevasi Tanah:</b> ${elevStr}<br>
         <b>Koordinat:</b> ${e.lngLat.lat.toFixed(6)}, ${e.lngLat.lng.toFixed(6)}
       `;
       document.getElementById('query-box').classList.remove('hidden');
@@ -549,7 +530,19 @@ function loadDefaultIKNFile() {
   );
 }
 
-// 9. Event Listeners
+// 9. Event Listeners & Toggle Light / Dark Mode
+const themeToggleBtn = document.getElementById('theme-toggle');
+if (localStorage.getItem('ikn-viewer-theme') === 'light') {
+  document.body.classList.add('light-mode');
+  themeToggleBtn.innerText = '🌙 Dark Mode';
+}
+
+themeToggleBtn.addEventListener('click', () => {
+  const isLight = document.body.classList.toggle('light-mode');
+  themeToggleBtn.innerText = isLight ? '🌙 Dark Mode' : '☀️ Light Mode';
+  localStorage.setItem('ikn-viewer-theme', isLight ? 'light' : 'dark');
+});
+
 map.on('load', () => {
   if (!map.getLayer('ikn-lod2-layer')) {
     map.addLayer(custom3DLayer);
