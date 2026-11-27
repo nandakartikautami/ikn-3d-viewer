@@ -1,18 +1,14 @@
-import * as THREE from 'three';
-import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
-import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
-
-// 1. Definisi Proyeksi WGS 84 / UTM Zone 50S (EPSG:32750) untuk area IKN
+// 1. Definisi Proyeksi WGS 84 / UTM Zone 50S (EPSG:32750) untuk IKN
 proj4.defs("EPSG:32750", "+proj=utm +zone=50 +south +datum=WGS84 +units=m +no_defs");
 
-// Koordinat default Kawasan Inti Pusat Pemerintahan (KIPP) IKN
 const IKN_DEFAULT_LONLAT = [116.7085, -0.9625];
 let currentAnchorLonLat = [...IKN_DEFAULT_LONLAT];
 let currentBounds = null;
 let loadedObject = null;
-let edgeLinesGroup = new THREE.Group();
+let rawLoadedObject = null;
+const edgeLinesGroup = new THREE.Group();
 
-// 2. Gaya Peta Dasar Google Satellite & Hybrid
+// 2. Gaya Peta Dasar Google Satellite, Hybrid, & OSM
 const BASEMAPS = {
   satellite: {
     version: 8,
@@ -57,24 +53,21 @@ const map = new maplibregl.Map({
   container: 'map',
   style: BASEMAPS.satellite,
   center: IKN_DEFAULT_LONLAT,
-  zoom: 16,
-  pitch: 58,
+  zoom: 15,
+  pitch: 55,
   bearing: -20,
   antialias: true
 });
 
 map.addControl(new maplibregl.NavigationControl(), 'bottom-right');
 
-// 4. Setup Three.js Custom Layer
+// 4. Setup Three.js Scene & Custom Layer
 const scene = new THREE.Scene();
 const camera = new THREE.Camera();
 let renderer;
 
-// Pencahayaan Arsitektur
-const ambientLight = new THREE.AmbientLight(0xffffff, 0.75);
-scene.add(ambientLight);
-
-const dirLight = new THREE.DirectionalLight(0xfff5e4, 1.3);
+scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+const dirLight = new THREE.DirectionalLight(0xfff5e4, 1.2);
 dirLight.position.set(150, -120, 300);
 scene.add(dirLight);
 
@@ -106,35 +99,15 @@ const custom3DLayer = {
     );
     const meterScale = mercatorCoord.meterInMercatorCoordinateUnits();
 
-    const modelTransform = {
-      translateX: mercatorCoord.x,
-      translateY: mercatorCoord.y,
-      translateZ: mercatorCoord.z,
-      rotateX: Math.PI / 2,
-      rotateY: 0,
-      rotateZ: 0,
-      scale: meterScale
-    };
-
     const rotationX = new THREE.Matrix4().makeRotationAxis(
       new THREE.Vector3(1, 0, 0),
-      modelTransform.rotateX
+      Math.PI / 2
     );
 
     const m = new THREE.Matrix4().fromArray(matrix);
     const l = new THREE.Matrix4()
-      .makeTranslation(
-        modelTransform.translateX,
-        modelTransform.translateY,
-        modelTransform.translateZ
-      )
-      .scale(
-        new THREE.Vector3(
-          modelTransform.scale,
-          -modelTransform.scale,
-          modelTransform.scale
-        )
-      )
+      .makeTranslation(mercatorCoord.x, mercatorCoord.y, mercatorCoord.z)
+      .scale(new THREE.Vector3(meterScale, -meterScale, meterScale))
       .multiply(rotationX);
 
     camera.projectionMatrix = m.multiply(l);
@@ -144,25 +117,23 @@ const custom3DLayer = {
   }
 };
 
-// 5. Fungsi Memproses Objek 3D & Konversi Koordinat UTM 50S
-function processLoadedModel(object) {
-  // Bersihkan model lama
-  modelContainer.clear();
-  edgeLinesGroup.clear();
+// 5. Fungsi Pemrosesan Geometri & Konversi UTM 50S ke Lat/Lon
+function buildModelOnMap(sourceObj) {
+  while (modelContainer.children.length > 0) modelContainer.remove(modelContainer.children[0]);
+  while (edgeLinesGroup.children.length > 0) edgeLinesGroup.remove(edgeLinesGroup.children[0]);
 
+  const object = sourceObj.clone(true);
   const coordMode = document.getElementById('coord-mode').value;
   const upAxis = document.getElementById('up-axis').value;
   const opacityVal = parseInt(document.getElementById('opacity-slider').value, 10) / 100;
   const showEdges = document.getElementById('toggle-edges').checked;
 
-  // Hitung bounding box mentah
   const rawBox = new THREE.Box3().setFromObject(object);
   const center = rawBox.getCenter(new THREE.Vector3());
 
-  // Jika mode UTM 50S dan koordinat berada di rentang UTM (X ~ 400.000-500.000, Y ~ 9.800.000-9.950.000)
+  // Deteksi koordinat UTM Zone 50S (Easting ~400.000-500.000, Northing ~9.800.000-9.950.000)
   if (coordMode === 'utm50s' && center.x > 100000 && Math.abs(center.y) > 1000000) {
     const easting = center.x;
-    // Di QGIS/GIS Z-Up, koordinat Y adalah Northing
     const northing = upAxis === 'z-up' ? center.y : -center.z;
     const [lon, lat] = proj4("EPSG:32750", "EPSG:4326", [easting, northing]);
     currentAnchorLonLat = [lon, lat];
@@ -170,42 +141,41 @@ function processLoadedModel(object) {
     currentAnchorLonLat = [...IKN_DEFAULT_LONLAT];
   }
 
-  // Geser vertex agar titik tengah alas berada di (0,0,0) lokal (mencegah jitter WebGL)
   object.traverse((child) => {
     if (child.isMesh) {
+      child.geometry = child.geometry.clone();
       child.frustumCulled = false;
-      child.geometry.computeBoundingBox();
 
       if (upAxis === 'z-up') {
-        // Konversi Z-Up GIS ke Y-Up Three.js
         child.geometry.translate(-center.x, -center.y, -rawBox.min.z);
         child.geometry.rotateX(-Math.PI / 2);
       } else {
         child.geometry.translate(-center.x, -rawBox.min.y, -center.z);
       }
 
-      // Material default jika tidak ada file .mtl
+      child.geometry.computeVertexNormals();
+
       if (!child.material || Array.isArray(child.material)) {
         child.material = new THREE.MeshStandardMaterial({
-          color: 0xe2e8f0,
-          roughness: 0.55,
+          color: 0xf1f5f9,
+          roughness: 0.5,
           metalness: 0.1,
           transparent: true,
           opacity: opacityVal,
           side: THREE.DoubleSide
         });
       } else {
+        child.material = child.material.clone();
         child.material.transparent = true;
         child.material.opacity = opacityVal;
         child.material.side = THREE.DoubleSide;
       }
 
-      // Tambahkan garis tepi atap khas LOD 2
       const edgesGeo = new THREE.EdgesGeometry(child.geometry, 20);
       const edgesMat = new THREE.LineBasicMaterial({
         color: 0x0f172a,
         transparent: true,
-        opacity: 0.65
+        opacity: 0.7
       });
       const lineSeg = new THREE.LineSegments(edgesGeo, edgesMat);
       lineSeg.frustumCulled = false;
@@ -217,11 +187,10 @@ function processLoadedModel(object) {
   modelContainer.add(object);
   loadedObject = object;
 
-  // Hitung bounding box geografis untuk Zoom to Object
   const finalBox = new THREE.Box3().setFromObject(modelContainer);
   const size = finalBox.getSize(new THREE.Vector3());
-  const dLon = (size.x / 2) / 111320;
-  const dLat = (size.z / 2) / 110540;
+  const dLon = Math.max(size.x / 2, 20) / 111320;
+  const dLat = Math.max(size.z / 2, 20) / 110540;
 
   currentBounds = [
     [currentAnchorLonLat[0] - dLon, currentAnchorLonLat[1] - dLat],
@@ -229,7 +198,7 @@ function processLoadedModel(object) {
   ];
 
   document.getElementById('status-bar').innerText =
-    `Terpasang di IKN (${currentAnchorLonLat[1].toFixed(5)}, ${currentAnchorLonLat[0].toFixed(5)}) | Dimensi: ${size.x.toFixed(1)}m × ${size.z.toFixed(1)}m × ${size.y.toFixed(1)}m`;
+    `IKN (${currentAnchorLonLat[1].toFixed(5)}, ${currentAnchorLonLat[0].toFixed(5)}) | Ukuran: ${size.x.toFixed(1)}m × ${size.z.toFixed(1)}m`;
 
   zoomToModel();
 }
@@ -237,47 +206,32 @@ function processLoadedModel(object) {
 function zoomToModel() {
   if (!currentBounds) return;
   map.fitBounds(currentBounds, {
-    padding: 120,
+    padding: 100,
     pitch: 60,
     bearing: -25,
-    duration: 1400
+    duration: 1500
   });
 }
 
-// 6. Simulasi Bangunan LOD 2 Bawaan di KIPP IKN saat awal dibuka
-function createSampleIKNModel() {
-  const loader = new OBJLoader();
-  loader.load('./ikn.obj', (obj) => {
-    processLoadedModel(obj);
-  });
+// 6. Otomatis Memuat File "hasil_roofer_fixed 2.obj" dari Repository GitHub
+function loadDefaultIKNFile() {
+  document.getElementById('status-bar').innerText = 'Memuat hasil_roofer_fixed 2.obj...';
+  const loader = new THREE.OBJLoader();
+  loader.load(
+    './hasil_roofer_fixed%202.obj',
+    (obj) => {
+      rawLoadedObject = obj;
+      buildModelOnMap(rawLoadedObject);
+    },
+    undefined,
+    (err) => {
+      console.error(err);
+      document.getElementById('status-bar').innerText = 'Siap. Silakan tarik file .OBJ ke kotak upload.';
+    }
+  );
 }
 
-  // Bangunan utama dengan atap pelana (LOD 2)
-  const baseGeo = new THREE.BoxGeometry(40, 18, 24);
-  const baseMesh = new THREE.Mesh(baseGeo, mat);
-  baseMesh.position.y = 9;
-  group.add(baseMesh);
-
-  const roofShape = new THREE.Shape();
-  roofShape.moveTo(-12, 0);
-  roofShape.lineTo(12, 0);
-  roofShape.lineTo(0, 7);
-  roofShape.closePath();
-
-  const roofGeo = new THREE.ExtrudeGeometry(roofShape, { depth: 40, bevelEnabled: false });
-  roofGeo.rotateY(Math.PI / 2);
-  roofGeo.translate(-20, 18, 0);
-  const roofMesh = new THREE.Mesh(roofGeo, new THREE.MeshStandardMaterial({ color: 0x94a3b8 }));
-  group.add(roofMesh);
-
-  // Set temporary Y-up untuk sample
-  document.getElementById('up-axis').value = 'y-up';
-  processLoadedModel(group);
-  // Kembalikan default ke Z-up untuk file GIS user berikutnya
-  document.getElementById('up-axis').value = 'z-up';
-}
-
-// 7. Handler Upload File .OBJ & .MTL
+// 7. Upload Manual File .OBJ & .MTL
 async function handleFiles(fileList) {
   const files = Array.from(fileList);
   const objFile = files.find((f) => f.name.toLowerCase().endsWith('.obj'));
@@ -289,29 +243,28 @@ async function handleFiles(fileList) {
   }
 
   document.getElementById('status-bar').innerText = `Memuat ${objFile.name}...`;
-
   const objText = await objFile.text();
-  const objLoader = new OBJLoader();
+  const objLoader = new THREE.OBJLoader();
 
   if (mtlFile) {
     const mtlText = await mtlFile.text();
-    const mtlLoader = new MTLLoader();
+    const mtlLoader = new THREE.MTLLoader();
     const materials = mtlLoader.parse(mtlText, '');
     materials.preload();
     objLoader.setMaterials(materials);
   }
 
-  const parsedObj = objLoader.parse(objText);
-  processLoadedModel(parsedObj);
+  rawLoadedObject = objLoader.parse(objText);
+  buildModelOnMap(rawLoadedObject);
 }
 
-// 8. Event Listeners UI
+// 8. Event Listeners
 map.on('style.load', () => {
   if (!map.getLayer('ikn-lod2-layer')) {
     map.addLayer(custom3DLayer);
   }
-  if (!loadedObject) {
-    createSampleIKNModel();
+  if (!rawLoadedObject) {
+    loadDefaultIKNFile();
   }
 });
 
@@ -332,6 +285,12 @@ dropZone.addEventListener('drop', (e) => {
   handleFiles(e.dataTransfer.files);
 });
 
+document.getElementById('coord-mode').addEventListener('change', () => {
+  if (rawLoadedObject) buildModelOnMap(rawLoadedObject);
+});
+document.getElementById('up-axis').addEventListener('change', () => {
+  if (rawLoadedObject) buildModelOnMap(rawLoadedObject);
+});
 document.getElementById('btn-zoom').addEventListener('click', zoomToModel);
 
 document.getElementById('elev-slider').addEventListener('input', (e) => {

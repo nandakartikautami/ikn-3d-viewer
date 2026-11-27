@@ -3,14 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>3D LOD 2 Viewer - IKN (UTM Zone 50S)</title>
+  <title>IKN 3D LOD 2 Viewer (UTM Zone 50S)</title>
 
   <!-- MapLibre GL JS -->
-  <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
-  <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
+  <link href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 
-  <!-- Proj4js untuk konversi akurat WGS 84 / UTM Zone 50S (EPSG:32750) -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.9.2/proj4.js"></script>
+  <!-- Proj4js (WGS 84 / UTM Zone 50S) -->
+  <script src="https://cdn.jsdelivr.net/npm/proj4@2.11.0/dist/proj4.js"></script>
+
+  <!-- Three.js + OBJLoader + MTLLoader (Satu versi sinkron) -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/examples/js/loaders/MTLLoader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/examples/js/loaders/OBJLoader.js"></script>
 
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -27,11 +32,10 @@
     <!-- Upload OBJ & MTL -->
     <div id="drop-zone" class="drop-zone">
       <input type="file" id="file-input" accept=".obj,.mtl" multiple hidden />
-      <p><strong>Klik atau Tarik File .OBJ / .MTL</strong></p>
+      <p><strong>Ganti / Upload File .OBJ / .MTL</strong></p>
       <small>Otomatis terpasang di koordinat UTM 50S IKN</small>
     </div>
 
-    <!-- Mode Koordinat -->
     <div class="control-group">
       <label for="coord-mode">Sistem Koordinat OBJ:</label>
       <select id="coord-mode">
@@ -43,15 +47,14 @@
     <div class="control-group">
       <label for="up-axis">Sumbu Vertikal (Export Software):</label>
       <select id="up-axis">
-        <option value="z-up" selected>Z-Up (QGIS / CityEngine / ArcGIS)</option>
+        <option value="z-up" selected>Z-Up (QGIS / CityEngine / Roofer)</option>
         <option value="y-up">Y-Up (Blender / Three.js)</option>
       </select>
     </div>
 
-    <!-- Pengaturan Tampilan -->
     <div class="control-group">
       <label>Elevasi Tambahan (Z): <span id="val-elev">0</span> m</label>
-      <input type="range" id="elev-slider" min="-100" max="100" step="0.5" value="0" />
+      <input type="range" id="elev-slider" min="-150" max="150" step="0.5" value="0" />
     </div>
 
     <div class="control-group">
@@ -67,27 +70,18 @@
     <button id="btn-zoom" class="btn-primary">🎯 Zoom to Object 3D</button>
   </aside>
 
-  <!-- Switcher Base Map Pojok Kanan Atas -->
+  <!-- Switcher Base Map -->
   <div class="basemap-switcher glass">
     <button data-style="satellite" class="active">Google Satellite</button>
     <button data-style="hybrid">Google Hybrid</button>
     <button data-style="osm">OSM</button>
   </div>
 
-  <!-- Info Status Pojok Kiri Bawah -->
+  <!-- Info Status -->
   <div id="status-bar" class="status-bar glass">
     Memuat peta kawasan IKN...
   </div>
 
-  <!-- Three.js & Loaders (ES Module) -->
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
-        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
-      }
-    }
-  </script>
-  <script type="module" src="app.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>
