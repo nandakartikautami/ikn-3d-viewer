@@ -3,13 +3,13 @@ proj4.defs("EPSG:32750", "+proj=utm +zone=50 +south +datum=WGS84 +units=m +no_de
 
 const IKN_DEFAULT_LONLAT = [116.7085, -0.9625];
 let currentAnchorLonLat = [...IKN_DEFAULT_LONLAT];
-let groundElevationMeters = 0;
+let anchorTerrainElev = 0;
 let currentBounds = null;
-let isModelReady = false;
+let rawObjCache = null;
 let isBuildingVisible = true;
 let selectedMesh = null;
 
-// 2. Gaya Peta Dasar Google Satellite + 3D Terrain (DEM)
+// 2. Gaya Peta Dasar Google Satellite + 3D Terrain DEM (Tanpa Opsi Ganti Basemap)
 const GOOGLE_SATELLITE_3D_STYLE = {
   version: 8,
   sources: {
@@ -32,17 +32,17 @@ const GOOGLE_SATELLITE_3D_STYLE = {
   ],
   terrain: {
     source: 'terrainDem',
-    exaggeration: 1.0 // Skala elevasi tanah asli 1:1
+    exaggeration: 1.0
   }
 };
 
-// 3. Inisialisasi Peta MapLibre dengan 3D Terrain & POV 3D Penuh
+// 3. Inisialisasi Peta MapLibre
 const map = new maplibregl.Map({
   container: 'map',
   style: GOOGLE_SATELLITE_3D_STYLE,
   center: IKN_DEFAULT_LONLAT,
-  zoom: 16,
-  pitch: 60,
+  zoom: 16.5,
+  pitch: 62,
   bearing: -25,
   maxPitch: 85,
   dragRotate: true,
@@ -88,16 +88,14 @@ const custom3DLayer = {
   render(gl, matrix) {
     if (!renderer || !isBuildingVisible || modelContainer.children.length === 0) return;
 
-    // Baca elevasi permukaan tanah 3D (DEM) tepat di titik bangunan secara real-time
     const liveElev = map.queryTerrainElevation(currentAnchorLonLat);
     if (liveElev !== null && !isNaN(liveElev)) {
-      groundElevationMeters = liveElev;
+      anchorTerrainElev = liveElev;
     }
 
-    // Tempatkan model tepat di atas elevasi tanah 3D (groundElevationMeters)
     const mercatorCoord = maplibregl.MercatorCoordinate.fromLngLat(
       currentAnchorLonLat,
-      groundElevationMeters
+      anchorTerrainElev
     );
     const meterScale = mercatorCoord.meterInMercatorCoordinateUnits();
 
@@ -120,12 +118,14 @@ const custom3DLayer = {
   }
 };
 
-// 5. Bangun Model 3D & Tempelkan Setiap Bagian ke Elevasi Tanah 3D Asli
-function buildModelOnMap(object) {
+// 5. Bangun Model & Tempelkan Setiap Bagian ke Kontur Tanah Aslinya
+function buildModelOnMap(sourceObj) {
   while (modelContainer.children.length > 0) {
     modelContainer.remove(modelContainer.children[0]);
   }
+  selectedMesh = null;
 
+  const object = sourceObj.clone(true);
   const initialBox = new THREE.Box3().setFromObject(object);
   const initialCenter = initialBox.getCenter(new THREE.Vector3());
 
@@ -136,40 +136,88 @@ function buildModelOnMap(object) {
     currentAnchorLonLat = [...IKN_DEFAULT_LONLAT];
   }
 
-  // Ambil elevasi tanah pusat lokasi sebagai acuan dasar
-  const baseTerrainElev = map.queryTerrainElevation(currentAnchorLonLat) || 0;
-  groundElevationMeters = baseTerrainElev;
+  const baseTerrainElev = map.queryTerrainElevation(currentAnchorLonLat);
+  anchorTerrainElev = (baseTerrainElev !== null && !isNaN(baseTerrainElev)) ? baseTerrainElev : 0;
 
+  const meterPerDegLon = 111320 * Math.cos(currentAnchorLonLat[1] * Math.PI / 180);
+  const meterPerDegLat = 110540;
   const opacityVal = parseInt(document.getElementById('opacity-slider').value, 10) / 100;
   let meshIndex = 1;
 
   object.traverse((child) => {
     if (child.isMesh) {
+      child.geometry = child.geometry.clone();
       child.frustumCulled = false;
 
-      // Pindahkan ke pusat lokal dan rotasi Z-Up ke Y-Up
       child.geometry.translate(-initialCenter.x, -initialCenter.y, -initialCenter.z);
       child.geometry.rotateX(-Math.PI / 2);
       child.geometry.computeBoundingBox();
 
+      const posAttr = child.geometry.attributes.position;
       const mBox = child.geometry.boundingBox;
-      const mCenter = new THREE.Vector3();
-      mBox.getCenter(mCenter);
+      const globalMinY = mBox.min.y;
+      const isSingleMergedMesh = (object.children.length === 1);
 
-      // Hitung koordinat Lon/Lat khusus titik tengah bangunan ini untuk baca kontur tanah lokalnya
-      const meterPerDegLon = 111320 * Math.cos(currentAnchorLonLat[1] * Math.PI / 180);
-      const meterPerDegLat = 110540;
-      const childLon = currentAnchorLonLat[0] + (mCenter.x / meterPerDegLon);
-      const childLat = currentAnchorLonLat[1] - (mCenter.z / meterPerDegLat);
+      // Simpan peta tinggi puncak bangunan per sel grid 15x15m untuk info tinggi bangunan saat diklik
+      const cellRoofHeight = new Map();
 
-      const childTerrainElev = map.queryTerrainElevation([childLon, childLat]);
-      const localTerrainDelta = (childTerrainElev !== null && !isNaN(childTerrainElev))
-        ? (childTerrainElev - baseTerrainElev)
-        : 0;
+      if (isSingleMergedMesh && posAttr) {
+        const elevCache = new Map();
+        const getLocalDeltaY = (x, z) => {
+          const key = `${x},${z}`;
+          if (!elevCache.has(key)) {
+            const lon = currentAnchorLonLat[0] + (x / meterPerDegLon);
+            const lat = currentAnchorLonLat[1] - (z / meterPerDegLat);
+            const elev = map.queryTerrainElevation([lon, lat]);
+            const delta = (elev !== null && !isNaN(elev)) ? (elev - anchorTerrainElev) : 0;
+            elevCache.set(key, delta);
+          }
+          return elevCache.get(key);
+        };
 
-      // Tempelkan alas bangunan persis mengikuti kontur tanah 3D setempat (-0.25m fondasi agar rapat)
-      const meshMinY = mBox.min.y;
-      child.geometry.translate(0, -meshMinY + localTerrainDelta - 0.25, 0);
+        const cellMinY = new Map();
+        const cellMaxY = new Map();
+
+        for (let i = 0; i < posAttr.count; i++) {
+          const x = posAttr.getX(i);
+          const y = posAttr.getY(i);
+          const z = posAttr.getZ(i);
+          const cx = Math.round(x / 15) * 15;
+          const cz = Math.round(z / 15) * 15;
+          const cKey = `${cx},${cz}`;
+
+          if (!cellMinY.has(cKey) || y < cellMinY.get(cKey)) cellMinY.set(cKey, y);
+          if (!cellMaxY.has(cKey) || y > cellMaxY.get(cKey)) cellMaxY.set(cKey, y);
+        }
+
+        cellMinY.forEach((minVal, cKey) => {
+          const maxVal = cellMaxY.get(cKey) ?? minVal;
+          cellRoofHeight.set(cKey, Math.max(0, maxVal - minVal));
+        });
+
+        for (let i = 0; i < posAttr.count; i++) {
+          const x = posAttr.getX(i);
+          const y = posAttr.getY(i);
+          const z = posAttr.getZ(i);
+          const cx = Math.round(x / 15) * 15;
+          const cz = Math.round(z / 15) * 15;
+          const localBaseY = cellMinY.get(`${cx},${cz}`) ?? globalMinY;
+          const terrainDelta = getLocalDeltaY(cx, cz);
+
+          posAttr.setY(i, (y - localBaseY) + terrainDelta - 0.3);
+        }
+        posAttr.needsUpdate = true;
+      } else {
+        const mCenter = new THREE.Vector3();
+        mBox.getCenter(mCenter);
+        const childLon = currentAnchorLonLat[0] + (mCenter.x / meterPerDegLon);
+        const childLat = currentAnchorLonLat[1] - (mCenter.z / meterPerDegLat);
+        const childElev = map.queryTerrainElevation([childLon, childLat]);
+        const deltaY = (childElev !== null && !isNaN(childElev)) ? (childElev - anchorTerrainElev) : 0;
+
+        child.geometry.translate(0, -globalMinY + deltaY - 0.3, 0);
+      }
+
       child.geometry.computeBoundingBox();
       child.geometry.computeVertexNormals();
 
@@ -178,8 +226,11 @@ function buildModelOnMap(object) {
       finalMeshBox.getSize(mSize);
 
       child.userData.buildingId = child.name || `Bangunan_LOD2_${meshIndex++}`;
-      child.userData.dimensions = `${mSize.x.toFixed(1)}m × ${mSize.z.toFixed(1)}m (Tinggi: ${mSize.y.toFixed(1)}m)`;
-      child.userData.terrainElev = (childTerrainElev || baseTerrainElev).toFixed(1);
+      child.userData.totalHeight = mSize.y;
+      child.userData.footprint = `${mSize.x.toFixed(1)}m × ${mSize.z.toFixed(1)}m`;
+      child.userData.cellRoofHeight = cellRoofHeight;
+      child.userData.isMerged = isSingleMergedMesh;
+      child.userData.terrainElev = anchorTerrainElev.toFixed(1);
 
       child.material = new THREE.MeshStandardMaterial({
         color: 0xf8fafc,
@@ -194,7 +245,6 @@ function buildModelOnMap(object) {
   });
 
   modelContainer.add(object);
-  isModelReady = true;
 
   const finalBox = new THREE.Box3().setFromObject(modelContainer);
   const size = finalBox.getSize(new THREE.Vector3());
@@ -207,10 +257,9 @@ function buildModelOnMap(object) {
   ];
 
   document.getElementById('status-bar').innerText =
-    `IKN (${currentAnchorLonLat[1].toFixed(5)}, ${currentAnchorLonLat[0].toFixed(5)}) • Elevasi Tanah: ${baseTerrainElev.toFixed(1)} mdpl`;
+    `IKN (${currentAnchorLonLat[1].toFixed(5)}, ${currentAnchorLonLat[0].toFixed(5)}) • Klik bangunan untuk tinggi & detail`;
 
   map.triggerRepaint();
-  zoomToModel();
 }
 
 function zoomToModel() {
@@ -223,7 +272,7 @@ function zoomToModel() {
   });
 }
 
-// 6. Query Klik Bangunan di Layar 3D
+// 6. Query Klik Bangunan di Layar 3D (Menampilkan Tinggi Bangunan)
 map.on('click', (e) => {
   if (!isBuildingVisible || modelContainer.children.length === 0) return;
 
@@ -246,14 +295,32 @@ map.on('click', (e) => {
 
   if (intersects.length > 0) {
     const hit = intersects[0].object;
+    const hitPoint = intersects[0].point;
+
     if (hit.isMesh) {
       selectedMesh = hit;
       hit.material.color.setHex(0x38bdf8);
 
+      // Hitung tinggi bangunan di lokasi klik
+      let buildingHeight = hit.userData.totalHeight;
+      if (hit.userData.isMerged && hit.userData.cellRoofHeight) {
+        const cx = Math.round(hitPoint.x / 15) * 15;
+        const cz = Math.round(hitPoint.z / 15) * 15;
+        const localHeight = hit.userData.cellRoofHeight.get(`${cx},${cz}`);
+        if (localHeight && localHeight > 0.5) {
+          buildingHeight = localHeight;
+        }
+      }
+
+      const clickElev = map.queryTerrainElevation(e.lngLat);
+      const elevStr = (clickElev !== null && !isNaN(clickElev))
+        ? `${clickElev.toFixed(1)} mdpl`
+        : `${hit.userData.terrainElev} mdpl`;
+
       document.getElementById('query-content').innerHTML = `
         <b>Nama / ID:</b> ${hit.userData.buildingId}<br>
-        <b>Dimensi:</b> ${hit.userData.dimensions}<br>
-        <b>Elevasi Tanah:</b> ${hit.userData.terrainElev} mdpl<br>
+        <b>Tinggi Bangunan:</b> <span class="height-highlight">${buildingHeight.toFixed(2)} meter</span><br>
+        <b>Elevasi Tanah:</b> ${elevStr}<br>
         <b>Koordinat:</b> ${e.lngLat.lat.toFixed(6)}, ${e.lngLat.lng.toFixed(6)}
       `;
       document.getElementById('query-box').classList.remove('hidden');
@@ -272,8 +339,17 @@ function loadDefaultIKNFile() {
   loader.load(
     './hasil_roofer_fixed%202.obj',
     (obj) => {
-      // Tunggu sebentar agar tile elevasi DEM selesai terunduh sebelum menempelkan bangunan
-      setTimeout(() => buildModelOnMap(obj), 800);
+      rawObjCache = obj;
+      const box = new THREE.Box3().setFromObject(obj);
+      const center = box.getCenter(new THREE.Vector3());
+      if (center.x > 100000 && Math.abs(center.y) > 1000000) {
+        const [lon, lat] = proj4("EPSG:32750", "EPSG:4326", [center.x, center.y]);
+        map.jumpTo({ center: [lon, lat], zoom: 17.5, pitch: 65 });
+      }
+
+      map.once('idle', () => {
+        buildModelOnMap(rawObjCache);
+      });
     },
     undefined,
     () => {
@@ -287,7 +363,7 @@ map.on('load', () => {
   if (!map.getLayer('ikn-lod2-layer')) {
     map.addLayer(custom3DLayer);
   }
-  if (!isModelReady) {
+  if (!rawObjCache) {
     loadDefaultIKNFile();
   }
 });
@@ -305,26 +381,44 @@ function setActivePovBtn(activeId) {
   document.getElementById(activeId).classList.add('active');
 }
 
-document.getElementById('pov-3d-high').addEventListener('click', () => {
-  setActivePovBtn('pov-3d-high');
-  map.easeTo({ pitch: 60, bearing: -25, duration: 900 });
+document.getElementById('pov-street').addEventListener('click', () => {
+  setActivePovBtn('pov-street');
+  map.easeTo({
+    center: currentAnchorLonLat,
+    zoom: 19.2,
+    pitch: 84,
+    bearing: 30,
+    duration: 1100
+  });
 });
 
-document.getElementById('pov-3d-low').addEventListener('click', () => {
-  setActivePovBtn('pov-3d-low');
-  map.easeTo({ pitch: 78, bearing: 35, zoom: Math.max(map.getZoom(), 17), duration: 900 });
+document.getElementById('pov-3d-high').addEventListener('click', () => {
+  setActivePovBtn('pov-3d-high');
+  map.easeTo({
+    pitch: 62,
+    bearing: -25,
+    zoom: 17,
+    duration: 1000
+  });
 });
 
 document.getElementById('pov-2d').addEventListener('click', () => {
   setActivePovBtn('pov-2d');
-  map.easeTo({ pitch: 0, bearing: 0, duration: 900 });
+  map.easeTo({
+    pitch: 0,
+    bearing: 0,
+    duration: 900
+  });
 });
 
 document.getElementById('close-query').addEventListener('click', () => {
   document.getElementById('query-box').classList.add('hidden');
 });
 
-document.getElementById('btn-zoom').addEventListener('click', zoomToModel);
+document.getElementById('btn-zoom').addEventListener('click', () => {
+  setActivePovBtn('pov-3d-high');
+  zoomToModel();
+});
 
 document.getElementById('opacity-slider').addEventListener('input', (e) => {
   const op = parseInt(e.target.value, 10) / 100;

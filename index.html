@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>IKN 3D LOD 2 Viewer (UTM Zone 50S)</title>
+  <title>IKN 3D LOD 2 Street & Terrain Viewer</title>
 
   <!-- MapLibre GL JS -->
   <link href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
@@ -25,7 +25,7 @@
   <aside class="panel glass">
     <div class="header">
       <h1>IKN 3D LOD 2 Viewer</h1>
-      <span class="badge">EPSG:32750 • UTM 50S</span>
+      <span class="badge">EPSG:32750 • 3D Terrain</span>
     </div>
 
     <!-- Aktif / Nonaktif Bangunan 3D -->
@@ -40,15 +40,18 @@
       </label>
     </div>
 
-    <!-- Preset Sudut Pandang (POV 3D) -->
+    <!-- Preset Sudut Pandang (Termasuk Street View) -->
     <div class="control-group">
-      <label>Sudut Pandang Kamera (POV):</label>
+      <label>Mode Kamera (POV):</label>
       <div class="pov-grid">
-        <button type="button" id="pov-3d-high" class="btn-pov active">3D Bird's Eye</button>
-        <button type="button" id="pov-3d-low" class="btn-pov">3D Perspektif</button>
-        <button type="button" id="pov-2d" class="btn-pov">2D Atas</button>
+        <button type="button" id="pov-street" class="btn-pov">🚶 Street View</button>
+        <button type="button" id="pov-3d-high" class="btn-pov active">🦅 3D Udara</button>
+        <button type="button" id="pov-2d" class="btn-pov">🗺️ 2D Atas</button>
       </div>
-      <small class="hint">Tahan <b>Klik Kanan + Geser</b> untuk memutar POV 3D bebas</small>
+      <small class="hint">
+        • <b>Klik Kiri + Geser:</b> Berjalan/geser posisi<br>
+        • <b>Klik Kanan + Geser:</b> Tengok sekeliling 360°
+      </small>
     </div>
 
     <!-- Opasitas Bangunan -->
@@ -57,7 +60,7 @@
       <input type="range" id="opacity-slider" min="20" max="100" value="95" />
     </div>
 
-    <button id="btn-zoom" class="btn-primary">🎯 Zoom to Object 3D</button>
+    <button id="btn-zoom" class="btn-primary">🎯 Fokus ke Kawasan Bangunan</button>
 
     <!-- Kotak Info Query Klik Bangunan -->
     <div id="query-box" class="query-box hidden">
@@ -69,16 +72,9 @@
     </div>
   </aside>
 
-  <!-- Switcher Base Map -->
-  <div class="basemap-switcher glass">
-    <button data-style="satellite" class="active">Google Satellite</button>
-    <button data-style="hybrid">Google Hybrid</button>
-    <button data-style="osm">OSM</button>
-  </div>
-
   <!-- Info Status -->
   <div id="status-bar" class="status-bar glass">
-    Memuat peta kawasan IKN...
+    Memuat elevasi tanah 3D & citra satelit IKN...
   </div>
 
   <script src="app.js"></script>
