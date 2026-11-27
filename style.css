@@ -32,12 +32,12 @@ body, html {
   position: absolute;
   top: 16px;
   left: 16px;
-  width: 315px;
+  width: 310px;
   padding: 18px;
   z-index: 10;
   display: flex;
   flex-direction: column;
-  gap: 13px;
+  gap: 14px;
   max-height: calc(100vh - 75px);
   overflow-y: auto;
 }
@@ -158,43 +158,9 @@ input:checked + .slider:before {
   color: #94a3b8;
 }
 
-select, input[type="range"] {
+input[type="range"] {
   width: 100%;
   accent-color: #38bdf8;
-}
-
-select {
-  background: rgba(30, 41, 59, 0.9);
-  color: #f8fafc;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  padding: 7px 10px;
-  border-radius: 8px;
-  font-size: 0.8rem;
-}
-
-.drop-zone {
-  border: 1.5px dashed rgba(56, 189, 248, 0.45);
-  border-radius: 10px;
-  padding: 10px;
-  text-align: center;
-  cursor: pointer;
-  background: rgba(56, 189, 248, 0.05);
-  transition: 0.2s;
-}
-
-.drop-zone:hover, .drop-zone.dragover {
-  background: rgba(56, 189, 248, 0.15);
-  border-color: #38bdf8;
-}
-
-.drop-zone p {
-  font-size: 0.8rem;
-  margin-bottom: 2px;
-}
-
-.drop-zone small {
-  font-size: 0.7rem;
-  color: #94a3b8;
 }
 
 .btn-primary {
