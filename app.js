@@ -113,7 +113,6 @@ const custom3DLayer = {
     camera.projectionMatrix = m.multiply(l);
     renderer.resetState();
     renderer.render(scene, camera);
-    map.triggerRepaint();
   }
 };
 
@@ -170,17 +169,6 @@ function buildModelOnMap(sourceObj) {
         child.material.opacity = opacityVal;
         child.material.side = THREE.DoubleSide;
       }
-
-      const edgesGeo = new THREE.EdgesGeometry(child.geometry, 20);
-      const edgesMat = new THREE.LineBasicMaterial({
-        color: 0x0f172a,
-        transparent: true,
-        opacity: 0.7
-      });
-      const lineSeg = new THREE.LineSegments(edgesGeo, edgesMat);
-      lineSeg.frustumCulled = false;
-      lineSeg.visible = showEdges;
-      edgeLinesGroup.add(lineSeg);
     }
   });
 
