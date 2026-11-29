@@ -4,7 +4,6 @@ proj4.defs("EPSG:32750", "+proj=utm +zone=50 +south +datum=WGS84 +units=m +no_de
 // Nama File Layer di Repository GitHub
 const LAYER_FILES = {
   model3D: './hasil_roofer_fixed%202.obj',
-  orthophotoCandidates: ['./Ortho_IKN.tif', './Ortho_IKN.tiff', './ortho_ikn.tif', './ortho_ikn.tiff'],
   orthoSegmentations: './lsms_rf_class_simp.geojson',
   buildingsFootprint: './footprint_bangunan.geojson',
   buildingsPointcloud: './bangunan_all_subsample.las',
@@ -25,7 +24,6 @@ let groundSamplePoints = [];
 // Status Visibilitas Layer (Default: hanya Bangunan 3D LOD 2 & Basemap Google Satellite yang aktif)
 const layerVisibility = {
   basemap: true,
-  orthoImg: false,
   orthoSeg: false,
   footprint: false,
   groundPc: false,
@@ -36,7 +34,7 @@ const layerVisibility = {
 let isDroneOrbiting = false;
 let droneAnimationId = null;
 
-// 2. Gaya Peta Dasar Google Satellite + 3D Terrain DEM + Layer Vektor Berurutan
+// 2. Gaya Peta Dasar Google Satellite + 3D Terrain DEM + Layer Vektor
 const GOOGLE_SATELLITE_3D_STYLE = {
   version: 8,
   sources: {
@@ -63,22 +61,22 @@ const GOOGLE_SATELLITE_3D_STYLE = {
     }
   },
   layers: [
-    // Layer 1 (Paling Bawah): Basemap Google Satellite (Aktif Default)
+    // Basemap Google Satellite (Aktif Default)
     {
       id: 'gsat-layer',
       type: 'raster',
       source: 'gsat',
       layout: { visibility: 'visible' }
     },
-    // Layer 3: Ortho Segmentations (4 Warna Kelas: Bangunan, Vegetasi, Jalan, Lain-lain)
+    // Ortho Segmentations (4 Kelas: Bangunan, Vegetasi, Jalan, Lain-lain)
     {
       id: 'ortho-seg-fill',
       type: 'fill',
       source: 'orthoSegSource',
       layout: { visibility: 'none' },
       paint: {
-        'fill-color': ['coalesce', ['get', '_segColor'], '#94a3b8'],
-        'fill-opacity': 0.55
+        'fill-color': ['coalesce', ['get', '_segColor'], '#eab308'],
+        'fill-opacity': 0.58
       }
     },
     {
@@ -87,11 +85,11 @@ const GOOGLE_SATELLITE_3D_STYLE = {
       source: 'orthoSegSource',
       layout: { visibility: 'none' },
       paint: {
-        'line-color': ['coalesce', ['get', '_segColor'], '#64748b'],
+        'line-color': ['coalesce', ['get', '_segColor'], '#eab308'],
         'line-width': 0.8
       }
     },
-    // Layer 4: Buildings Footprint (Nonaktif Default)
+    // Buildings Footprint (Nonaktif Default)
     {
       id: 'footprint-fill',
       type: 'fill',
@@ -280,12 +278,21 @@ function reprojectGeoJSONIfUTM(geojson) {
   return { geojson, bbox };
 }
 
-// Otomatis deteksi kolom atribut kelas pada lsms_rf_class_simp.geojson dan beri 4 warna kelas:
-// Bangunan (Merah/Oranye), Vegetasi (Hijau), Jalan (Abu-abu Gelap/Biru), Lain-lain (Kuning/Ungu)
-function assignSegmentationClassColors(geojson) {
+// Klasifikasi tegas 4 Kelas:
+// 1. Bangunan  -> #ef4444 (Merah)
+// 2. Vegetasi  -> #22c55e (Hijau)
+// 3. Jalan     -> #3b82f6 (Biru)
+// 4. Lain-lain -> #eab308 (Kuning)
+function assignFourClassSegmentationColors(geojson) {
   if (!geojson || !Array.isArray(geojson.features) || geojson.features.length === 0) return geojson;
 
-  // Kandidat nama kolom atribut kelas yang umum dihasilkan Orfeo ToolBox / QGIS Random Forest
+  const CLASS_COLORS = {
+    bangunan: '#ef4444',
+    vegetasi: '#22c55e',
+    jalan: '#3b82f6',
+    lainnya: '#eab308'
+  };
+
   const priorityKeys = [
     'predicted', 'Predicted', 'PREDICTED',
     'class', 'Class', 'CLASS',
@@ -296,7 +303,6 @@ function assignSegmentationClassColors(geojson) {
     'DN', 'dn', 'gridcode', 'GRIDCODE', 'code', 'Code', 'C_ID', 'id', 'ID'
   ];
 
-  // Cari kolom yang memiliki 2 hingga 15 nilai kategori unik
   const sampleProps = geojson.features[0].properties || {};
   const allKeys = Object.keys(sampleProps);
   const candidateKeys = [...new Set([...priorityKeys.filter((k) => allKeys.includes(k)), ...allKeys])];
@@ -305,7 +311,6 @@ function assignSegmentationClassColors(geojson) {
   let uniqueValues = [];
 
   for (const key of candidateKeys) {
-    // Lewati kolom statistik LSMS murni (meanB0, varB0, nbPixels, area, perimeter, dll.)
     if (/^(mean|var|std|min|max|sum|nbpixels|area|perimeter|shape|fid|ogc_fid)/i.test(key)) continue;
 
     const vals = new Set();
@@ -314,39 +319,37 @@ function assignSegmentationClassColors(geojson) {
       if (v !== null && v !== undefined && v !== '') {
         vals.add(String(v).trim());
       }
-      if (vals.size > 20) break;
+      if (vals.size > 15) break;
     }
 
-    if (vals.size >= 2 && vals.size <= 20) {
+    if (vals.size >= 2 && vals.size <= 15) {
       selectedKey = key;
       uniqueValues = Array.from(vals).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
       break;
     }
   }
 
-  // Palet 4 warna utama untuk Bangunan, Vegetasi, Jalan, dan Lain-lain
-  const palette4 = [
-    '#ef4444', // Kelas 1 (Bangunan - Merah)
-    '#22c55e', // Kelas 2 (Vegetasi - Hijau)
-    '#3b82f6', // Kelas 3 (Jalan - Biru)
-    '#eab308', // Kelas 4 (Lain-lain - Kuning)
-    '#a855f7', // Cadangan 5 (Ungu)
-    '#06b6d4'  // Cadangan 6 (Cyan)
+  const ordered4Colors = [
+    CLASS_COLORS.bangunan, // Index 0: Bangunan
+    CLASS_COLORS.vegetasi, // Index 1: Vegetasi
+    CLASS_COLORS.jalan,    // Index 2: Jalan
+    CLASS_COLORS.lainnya   // Index 3+: Lain-lain
   ];
 
   const valueToColor = new Map();
   uniqueValues.forEach((val, idx) => {
     const low = val.toLowerCase();
-    if (low.includes('bangunan') || low.includes('building') || low.includes('atap') || low.includes('roof')) {
-      valueToColor.set(val, '#ef4444'); // Merah: Bangunan
-    } else if (low.includes('vegetasi') || low.includes('vegetation') || low.includes('pohon') || low.includes('tree') || low.includes('rumput') || low.includes('hijau')) {
-      valueToColor.set(val, '#22c55e'); // Hijau: Vegetasi
+    if (low.includes('bangunan') || low.includes('building') || low.includes('atap') || low.includes('roof') || low.includes('gedung')) {
+      valueToColor.set(val, CLASS_COLORS.bangunan);
+    } else if (low.includes('vegetasi') || low.includes('vegetation') || low.includes('pohon') || low.includes('tree') || low.includes('rumput') || low.includes('hutan')) {
+      valueToColor.set(val, CLASS_COLORS.vegetasi);
     } else if (low.includes('jalan') || low.includes('road') || low.includes('aspal') || low.includes('street') || low.includes('pavement')) {
-      valueToColor.set(val, '#3b82f6'); // Biru: Jalan
+      valueToColor.set(val, CLASS_COLORS.jalan);
     } else if (low.includes('lain') || low.includes('other') || low.includes('tanah') || low.includes('bare') || low.includes('air') || low.includes('water')) {
-      valueToColor.set(val, '#eab308'); // Kuning: Lain-lain
+      valueToColor.set(val, CLASS_COLORS.lainnya);
     } else {
-      valueToColor.set(val, palette4[idx % palette4.length]);
+      // Jika nilainya berupa angka (misal 0,1,2,3 atau 1,2,3,4), urutkan ke 4 kelas utama
+      valueToColor.set(val, ordered4Colors[Math.min(idx, 3)]);
     }
   });
 
@@ -354,112 +357,13 @@ function assignSegmentationClassColors(geojson) {
     if (!f.properties) f.properties = {};
     if (selectedKey) {
       const rawVal = String(f.properties[selectedKey] ?? '').trim();
-      f.properties._segColor = valueToColor.get(rawVal) || '#eab308';
+      f.properties._segColor = valueToColor.get(rawVal) || CLASS_COLORS.lainnya;
     } else {
-      f.properties._segColor = '#10b981';
+      f.properties._segColor = CLASS_COLORS.lainnya;
     }
   });
 
   return geojson;
-}
-
-// Baca file GeoTIFF (.tif / .tiff), ambil bounding box UTM/WGS84-nya, dan render ke peta
-async function attachOrthophotoImageLayer() {
-  if (map.getSource('orthoImgSource')) return;
-
-  let validTiffUrl = null;
-  for (const candidateUrl of LAYER_FILES.orthophotoCandidates) {
-    try {
-      const checkRes = await fetch(candidateUrl, { method: 'HEAD' });
-      if (checkRes.ok) {
-        validTiffUrl = candidateUrl;
-        break;
-      }
-    } catch (e) { /* lanjut ke kandidat berikutnya */ }
-  }
-
-  if (!validTiffUrl) {
-    console.warn('File GeoTIFF (Ortho_IKN.tif / .tiff) tidak ditemukan di repository GitHub.');
-    return;
-  }
-
-  try {
-    const tiff = await GeoTIFF.fromUrl(validTiffUrl);
-    const image = await tiff.getImage();
-    const bbox = image.getBoundingBox();
-    const width = image.getWidth();
-    const height = image.getHeight();
-    const rasters = await image.readRasters({ interleave: true });
-    const samplesPerPixel = image.getSamplesPerPixel();
-
-    let minLon = bbox[0], minLat = bbox[1], maxLon = bbox[2], maxLat = bbox[3];
-    if (Math.abs(minLon) > 180 || Math.abs(minLat) > 90) {
-      [minLon, minLat] = proj4("EPSG:32750", "EPSG:4326", [bbox[0], bbox[1]]);
-      [maxLon, maxLat] = proj4("EPSG:32750", "EPSG:4326", [bbox[2], bbox[3]]);
-    }
-
-    const coords = [
-      [minLon, maxLat],
-      [maxLon, maxLat],
-      [maxLon, minLat],
-      [minLon, minLat]
-    ];
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    const imgData = ctx.createImageData(width, height);
-    const data = imgData.data;
-
-    let is16Bit = false;
-    for (let k = 0; k < Math.min(rasters.length, 3000); k++) {
-      if (rasters[k] > 255) {
-        is16Bit = true;
-        break;
-      }
-    }
-    const scaleFactor = is16Bit ? (255 / 65535) : 1;
-
-    for (let i = 0, p = 0; i < width * height; i++, p += 4) {
-      const idx = i * samplesPerPixel;
-      const r = rasters[idx] * scaleFactor;
-      const g = (samplesPerPixel >= 3 ? rasters[idx + 1] : rasters[idx]) * scaleFactor;
-      const b = (samplesPerPixel >= 3 ? rasters[idx + 2] : rasters[idx]) * scaleFactor;
-      const a = samplesPerPixel >= 4 ? rasters[idx + 3] * scaleFactor : 255;
-
-      const isNoData = (r === 0 && g === 0 && b === 0);
-      data[p]     = r;
-      data[p + 1] = g;
-      data[p + 2] = b;
-      data[p + 3] = isNoData ? 0 : a;
-    }
-
-    ctx.putImageData(imgData, 0, 0);
-    const dataUrl = canvas.toDataURL('image/png');
-
-    map.addSource('orthoImgSource', {
-      type: 'image',
-      url: dataUrl,
-      coordinates: coords
-    });
-
-    const beforeId = map.getLayer('ortho-seg-fill') ? 'ortho-seg-fill' : undefined;
-    map.addLayer({
-      id: 'ortho-img-layer',
-      type: 'raster',
-      source: 'orthoImgSource',
-      layout: {
-        visibility: layerVisibility.orthoImg ? 'visible' : 'none'
-      },
-      paint: {
-        'raster-opacity': 0.95
-      }
-    }, beforeId);
-
-  } catch (err) {
-    console.error('Gagal memproses GeoTIFF:', err);
-  }
 }
 
 function computeHorizontalFootprintArea(geometry) {
@@ -487,7 +391,7 @@ function computeHorizontalFootprintArea(geometry) {
   return totalUpwardArea;
 }
 
-// 5. Bangun Model 3D (Layer 7)
+// 5. Bangun Model 3D (Bangunan LOD 2)
 function buildModelOnMap(sourceObj) {
   while (modelContainer.children.length > 0) {
     modelContainer.remove(modelContainer.children[0]);
@@ -696,19 +600,18 @@ function buildModelOnMap(sourceObj) {
     [currentAnchorLonLat[0] + dLon, currentAnchorLonLat[1] + dLat]
   ];
 
-  attachOrthophotoImageLayer();
   loadAdditionalLayers();
   map.triggerRepaint();
 }
 
 // 6. Muat Data Layer Tambahan di Latar Belakang
 async function loadAdditionalLayers() {
-  // A. Ortho Segmentations (Deteksi otomatis 4 kelas warna)
+  // A. Ortho Segmentations (4 Kelas: Bangunan, Vegetasi, Jalan, Lain-lain)
   try {
     const resSeg = await fetch(LAYER_FILES.orthoSegmentations);
     if (resSeg.ok) {
       const { geojson } = reprojectGeoJSONIfUTM(await resSeg.json());
-      const coloredGeoJSON = assignSegmentationClassColors(geojson);
+      const coloredGeoJSON = assignFourClassSegmentationColors(geojson);
       if (map.getSource('orthoSegSource')) {
         map.getSource('orthoSegSource').setData(coloredGeoJSON);
       }
@@ -830,7 +733,6 @@ function buildPointCloudFromLAS(buffer, targetContainer, options) {
     9: new THREE.Color(0x0284c7)
   };
 
-  let minUtmX = Infinity, minUtmY = Infinity, maxUtmX = -Infinity, maxUtmY = -Infinity;
   let globalLasMinZ = Infinity;
 
   if (options.isGroundLayer) {
@@ -844,10 +746,6 @@ function buildPointCloudFromLAS(buffer, targetContainer, options) {
     const utmY = view.getInt32(base + 4, true) * yScale + yOffset;
     const utmZ = view.getInt32(base + 8, true) * zScale + zOffset;
 
-    if (utmX < minUtmX) minUtmX = utmX;
-    if (utmX > maxUtmX) maxUtmX = utmX;
-    if (utmY < minUtmY) minUtmY = utmY;
-    if (utmY > maxUtmY) maxUtmY = utmY;
     if (utmZ < globalLasMinZ) globalLasMinZ = utmZ;
 
     if (options.isGroundLayer && (i % sampleStep === 0)) {
@@ -940,13 +838,6 @@ function buildPointCloudFromLAS(buffer, targetContainer, options) {
   pointsMesh.frustumCulled = false;
   targetContainer.add(pointsMesh);
   map.triggerRepaint();
-
-  if (minUtmX < Infinity) {
-    const [minLon, minLat] = proj4("EPSG:32750", "EPSG:4326", [minUtmX, minUtmY]);
-    const [maxLon, maxLat] = proj4("EPSG:32750", "EPSG:4326", [maxUtmX, maxUtmY]);
-    return { minLon, minLat, maxLon, maxLat };
-  }
-  return null;
 }
 
 function zoomToModel() {
@@ -1141,20 +1032,19 @@ document.getElementById('toggle-basemap').addEventListener('change', (e) => {
   }
 });
 
-// Toggle Orthophoto
-document.getElementById('toggle-ortho-img').addEventListener('change', (e) => {
-  layerVisibility.orthoImg = e.target.checked;
-  if (map.getLayer('ortho-img-layer')) {
-    map.setLayoutProperty('ortho-img-layer', 'visibility', e.target.checked ? 'visible' : 'none');
-  }
-});
-
-// Toggle Ortho Segmentations
+// Toggle Ortho Segmentations + Tampilkan/Sembunyikan Legenda 4 Kelas
 document.getElementById('toggle-ortho-seg').addEventListener('change', (e) => {
   layerVisibility.orthoSeg = e.target.checked;
   const vis = e.target.checked ? 'visible' : 'none';
   if (map.getLayer('ortho-seg-fill')) map.setLayoutProperty('ortho-seg-fill', 'visibility', vis);
   if (map.getLayer('ortho-seg-line')) map.setLayoutProperty('ortho-seg-line', 'visibility', vis);
+
+  const legendEl = document.getElementById('seg-legend');
+  if (e.target.checked) {
+    legendEl.classList.remove('hidden');
+  } else {
+    legendEl.classList.add('hidden');
+  }
 });
 
 // Toggle Buildings Footprint

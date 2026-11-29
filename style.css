@@ -189,7 +189,6 @@ body, html {
 .dot-gpc { background: #a16207; }
 .dot-fp { background: #f59e0b; }
 .dot-seg { background: #10b981; }
-.dot-ortho { background: #8b5cf6; }
 .dot-base { background: #64748b; }
 
 .toggle-card strong {
@@ -334,6 +333,46 @@ input[type="range"] {
   padding: 1px 6px;
   border-radius: 5px;
   font-weight: 700;
+}
+
+/* Kotak Legenda Segmentasi */
+.legend-box {
+  position: absolute;
+  bottom: 56px;
+  left: 16px;
+  z-index: 10;
+  padding: 11px 14px;
+  min-width: 175px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 0.78rem;
+}
+
+.legend-box.hidden {
+  display: none;
+}
+
+.legend-title {
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  margin-bottom: 2px;
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--text-main);
+}
+
+.legend-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.25);
 }
 
 .status-bar {
