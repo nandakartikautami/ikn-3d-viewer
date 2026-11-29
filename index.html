@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>IKN 3D LOD 2 Street & Terrain Viewer</title>
+  <title>IKN 3D Multi-Layer GIS Viewer</title>
 
   <!-- MapLibre GL JS -->
   <link href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
@@ -30,19 +30,122 @@
   <aside class="panel glass">
     <div class="header">
       <h1>IKN 3D LOD 2 Viewer</h1>
-      <span class="badge">EPSG:32750 • 3D Terrain</span>
+      <span class="badge">EPSG:32750 • Multi-Layer</span>
     </div>
 
-    <!-- Aktif / Nonaktif Bangunan 3D -->
-    <div class="toggle-card">
-      <div>
-        <strong>Tampilkan Bangunan 3D</strong>
-        <small>Aktif / nonaktifkan layer objek</small>
+    <!-- Kontrol Susunan Layer (Urutan Atas ke Bawah = Atas ke Bawah di Peta) -->
+    <div class="control-group">
+      <div class="layer-section-title">
+        <label>Manajemen Layer (Overlay):</label>
+        <small>Urutan Atas → Bawah</small>
       </div>
-      <label class="switch">
-        <input type="checkbox" id="toggle-building" checked />
-        <span class="slider"></span>
-      </label>
+
+      <div class="layer-stack">
+        <!-- 7. Bangunan 3D (LOD 2) -->
+        <div class="toggle-card">
+          <div class="layer-info">
+            <span class="layer-dot dot-3d"></span>
+            <div>
+              <strong>Bangunan 3D (LOD 2)</strong>
+              <small>Model mesh 3D teratas</small>
+            </div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggle-3d" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <!-- 6. Buildings Pointcloud -->
+        <div class="toggle-card">
+          <div class="layer-info">
+            <span class="layer-dot dot-bpc"></span>
+            <div>
+              <strong>Buildings Pointcloud</strong>
+              <small>bangunan_all_subsample.las</small>
+            </div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggle-buildings-pc" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <!-- 5. Ground Pointcloud -->
+        <div class="toggle-card">
+          <div class="layer-info">
+            <span class="layer-dot dot-gpc"></span>
+            <div>
+              <strong>Ground Pointcloud</strong>
+              <small>Ground_points_subsample.las</small>
+            </div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggle-ground-pc" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <!-- 4. Buildings Footprint -->
+        <div class="toggle-card">
+          <div class="layer-info">
+            <span class="layer-dot dot-fp"></span>
+            <div>
+              <strong>Buildings Footprint</strong>
+              <small>footprint_bangunan.geojson</small>
+            </div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggle-footprint" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <!-- 3. Ortho Segmentations -->
+        <div class="toggle-card">
+          <div class="layer-info">
+            <span class="layer-dot dot-seg"></span>
+            <div>
+              <strong>Ortho Segmentations</strong>
+              <small>lsms_rf_class_simp.geojson</small>
+            </div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggle-ortho-seg" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <!-- 2. Orthophoto -->
+        <div class="toggle-card">
+          <div class="layer-info">
+            <span class="layer-dot dot-ortho"></span>
+            <div>
+              <strong>Orthophoto</strong>
+              <small>Ortho_IKN.jpeg</small>
+            </div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggle-ortho-img" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <!-- 1. Basemap Google Satellite -->
+        <div class="toggle-card">
+          <div class="layer-info">
+            <span class="layer-dot dot-base"></span>
+            <div>
+              <strong>Basemap Google Satellite</strong>
+              <small>Citra satelit & 3D terrain</small>
+            </div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggle-basemap" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
     </div>
 
     <!-- Preset Sudut Pandang -->
@@ -54,16 +157,12 @@
         <button type="button" id="pov-3d-high" class="btn-pov active">🦅 3D Udara</button>
         <button type="button" id="pov-2d" class="btn-pov">🗺️ 2D Atas</button>
       </div>
-      <small class="hint">
-        • <b>Drone Orbit:</b> Putar 360° otomatis & bayangan dinamis<br>
-        • <b>Klik Kanan + Geser:</b> Putar kamera manual
-      </small>
     </div>
 
-    <!-- Opasitas Bangunan -->
+    <!-- Opasitas Bangunan 3D -->
     <div class="control-group">
-      <label>Opasitas Bangunan: <span id="val-opacity">95</span>%</label>
-      <input type="range" id="opacity-slider" min="20" max="100" value="95" />
+      <label>Opasitas Bangunan 3D: <span id="val-opacity">95</span>%</label>
+      <input type="range" id="opacity-slider" min="15" max="100" value="95" />
     </div>
 
     <button id="btn-zoom" class="btn-primary">🎯 Fokus ke Kawasan Bangunan</button>
@@ -80,7 +179,7 @@
 
   <!-- Info Status -->
   <div id="status-bar" class="status-bar glass">
-    Memuat elevasi tanah 3D & citra satelit IKN...
+    Memuat multi-layer 3D IKN...
   </div>
 
   <script src="app.js"></script>
