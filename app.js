@@ -34,6 +34,29 @@ const layerVisibility = {
 let isDroneOrbiting = false;
 let droneAnimationId = null;
 
+// Tampilkan / Sembunyikan Kotak Metadata Pointcloud
+function updatePointcloudMetadataBox() {
+  const box = document.getElementById('pc-metadata-box');
+  const titleEl = document.getElementById('pc-metadata-title');
+  if (!box || !titleEl) return;
+
+  const isBld = layerVisibility.buildingsPc;
+  const isGnd = layerVisibility.groundPc;
+
+  if (isBld || isGnd) {
+    if (isBld && isGnd) {
+      titleEl.innerText = 'Metadata Pointcloud (Buildings & Ground)';
+    } else if (isBld) {
+      titleEl.innerText = 'Metadata Buildings Pointcloud';
+    } else {
+      titleEl.innerText = 'Metadata Ground Pointcloud';
+    }
+    box.classList.remove('hidden');
+  } else {
+    box.classList.add('hidden');
+  }
+}
+
 // 2. Gaya Peta Dasar Google Satellite + 3D Terrain DEM + Layer Vektor
 const GOOGLE_SATELLITE_3D_STYLE = {
   version: 8,
@@ -278,11 +301,7 @@ function reprojectGeoJSONIfUTM(geojson) {
   return { geojson, bbox };
 }
 
-// Klasifikasi tegas 4 Kelas:
-// 1. Bangunan  -> #ef4444 (Merah)
-// 2. Vegetasi  -> #22c55e (Hijau)
-// 3. Jalan     -> #3b82f6 (Biru)
-// 4. Lain-lain -> #eab308 (Kuning)
+// Klasifikasi 4 Kelas: Bangunan (#ef4444), Vegetasi (#22c55e), Jalan (#3b82f6), Lain-lain (#eab308)
 function assignFourClassSegmentationColors(geojson) {
   if (!geojson || !Array.isArray(geojson.features) || geojson.features.length === 0) return geojson;
 
@@ -330,10 +349,10 @@ function assignFourClassSegmentationColors(geojson) {
   }
 
   const ordered4Colors = [
-    CLASS_COLORS.bangunan, // Index 0: Bangunan
-    CLASS_COLORS.vegetasi, // Index 1: Vegetasi
-    CLASS_COLORS.jalan,    // Index 2: Jalan
-    CLASS_COLORS.lainnya   // Index 3+: Lain-lain
+    CLASS_COLORS.bangunan,
+    CLASS_COLORS.vegetasi,
+    CLASS_COLORS.jalan,
+    CLASS_COLORS.lainnya
   ];
 
   const valueToColor = new Map();
@@ -348,7 +367,6 @@ function assignFourClassSegmentationColors(geojson) {
     } else if (low.includes('lain') || low.includes('other') || low.includes('tanah') || low.includes('bare') || low.includes('air') || low.includes('water')) {
       valueToColor.set(val, CLASS_COLORS.lainnya);
     } else {
-      // Jika nilainya berupa angka (misal 0,1,2,3 atau 1,2,3,4), urutkan ke 4 kelas utama
       valueToColor.set(val, ordered4Colors[Math.min(idx, 3)]);
     }
   });
@@ -578,7 +596,7 @@ function buildModelOnMap(sourceObj) {
   if (shadowVertices.length > 0) {
     shadowGeo.setAttribute('position', new THREE.Float32BufferAttribute(shadowVertices, 3));
     const shadowMat = new THREE.MeshBasicMaterial({
-      color: 0x020617,
+      color: 0x042f2e,
       transparent: true,
       opacity: 0.34,
       depthWrite: false,
@@ -728,9 +746,9 @@ function buildPointCloudFromLAS(buffer, targetContainer, options) {
     3: new THREE.Color(0x22c55e),
     4: new THREE.Color(0x16a34a),
     5: new THREE.Color(0x15803d),
-    6: new THREE.Color(0x38bdf8),
+    6: new THREE.Color(0x2dd4bf),
     7: new THREE.Color(0x64748b),
-    9: new THREE.Color(0x0284c7)
+    9: new THREE.Color(0x0d9488)
   };
 
   let globalLasMinZ = Infinity;
@@ -917,7 +935,7 @@ map.on('click', (e) => {
 
     if (hit.isMesh) {
       selectedMesh = hit;
-      hit.material.color.setHex(0x38bdf8);
+      hit.material.color.setHex(0x2dd4bf);
 
       let buildingHeight = hit.userData.totalHeight;
       let buildingArea = hit.userData.totalArea;
@@ -1032,7 +1050,7 @@ document.getElementById('toggle-basemap').addEventListener('change', (e) => {
   }
 });
 
-// Toggle Ortho Segmentations + Tampilkan/Sembunyikan Legenda 4 Kelas
+// Toggle Ortho Segmentations + Tampilkan/Sembunyikan Legenda & Metadata Segmentasi
 document.getElementById('toggle-ortho-seg').addEventListener('change', (e) => {
   layerVisibility.orthoSeg = e.target.checked;
   const vis = e.target.checked ? 'visible' : 'none';
@@ -1055,15 +1073,17 @@ document.getElementById('toggle-footprint').addEventListener('change', (e) => {
   if (map.getLayer('footprint-line')) map.setLayoutProperty('footprint-line', 'visibility', vis);
 });
 
-// Toggle Ground Pointcloud
+// Toggle Ground Pointcloud + Metadata
 document.getElementById('toggle-ground-pc').addEventListener('change', (e) => {
   layerVisibility.groundPc = e.target.checked;
+  updatePointcloudMetadataBox();
   map.triggerRepaint();
 });
 
-// Toggle Buildings Pointcloud
+// Toggle Buildings Pointcloud + Metadata
 document.getElementById('toggle-buildings-pc').addEventListener('change', (e) => {
   layerVisibility.buildingsPc = e.target.checked;
+  updatePointcloudMetadataBox();
   map.triggerRepaint();
 });
 

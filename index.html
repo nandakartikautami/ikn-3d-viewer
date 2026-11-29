@@ -145,25 +145,59 @@
     </div>
   </aside>
 
-  <!-- Kotak Legenda Ortho Segmentations (Muncul hanya saat layer Ortho Segmentations aktif) -->
+  <!-- Kotak Metadata Pointcloud (Muncul di kanan atas saat layer Pointcloud aktif) -->
+  <div id="pc-metadata-box" class="metadata-box glass hidden">
+    <div class="legend-title" id="pc-metadata-title">Metadata Pointcloud</div>
+    <table class="meta-table">
+      <tbody>
+        <tr><td>Format Data</td><td>LAS</td></tr>
+        <tr><td>Versi LAS</td><td>1.4</td></tr>
+        <tr><td>Point Data Record Format</td><td>Format 8</td></tr>
+        <tr><td>Global Encoding</td><td>16</td></tr>
+        <tr><td>Project UUID</td><td>0</td></tr>
+        <tr><td>Offset X</td><td>467228,2159846824</td></tr>
+        <tr><td>Offset Y</td><td>9892929,989456078</td></tr>
+        <tr><td>Offset Z</td><td>0</td></tr>
+        <tr><td>Scale X</td><td>0,001</td></tr>
+        <tr><td>Scale Y</td><td>0,001</td></tr>
+        <tr><td>Scale Z</td><td>0,001</td></tr>
+        <tr><td>Variable Length Records (VLRs)</td><td>4</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Kotak Legenda & Metadata Ortho Segmentations (Muncul di kanan bawah saat layer aktif) -->
   <div id="seg-legend" class="legend-box glass hidden">
     <div class="legend-title">Legenda Segmentasi</div>
-    <div class="legend-item">
-      <span class="legend-swatch" style="background: #ef4444;"></span>
-      <span>Bangunan</span>
+    <div class="legend-grid">
+      <div class="legend-item">
+        <span class="legend-swatch" style="background: #ef4444;"></span>
+        <span>Bangunan</span>
+      </div>
+      <div class="legend-item">
+        <span class="legend-swatch" style="background: #22c55e;"></span>
+        <span>Vegetasi</span>
+      </div>
+      <div class="legend-item">
+        <span class="legend-swatch" style="background: #3b82f6;"></span>
+        <span>Jalan</span>
+      </div>
+      <div class="legend-item">
+        <span class="legend-swatch" style="background: #eab308;"></span>
+        <span>Lain-lain</span>
+      </div>
     </div>
-    <div class="legend-item">
-      <span class="legend-swatch" style="background: #22c55e;"></span>
-      <span>Vegetasi</span>
-    </div>
-    <div class="legend-item">
-      <span class="legend-swatch" style="background: #3b82f6;"></span>
-      <span>Jalan</span>
-    </div>
-    <div class="legend-item">
-      <span class="legend-swatch" style="background: #eab308;"></span>
-      <span>Lain-lain</span>
-    </div>
+
+    <div class="meta-divider"></div>
+    <div class="legend-title">Metadata Segmentasi</div>
+    <table class="meta-table">
+      <tbody>
+        <tr><td>Sistem Koordinat</td><td>WGS 84 / UTM Zone 50S</td></tr>
+        <tr><td>EPSG Code</td><td>EPSG:32750</td></tr>
+        <tr><td>Dimensi Raster</td><td>4900 x 4900 piksel</td></tr>
+        <tr><td>Resolusi Spasial (GSD)</td><td>5,1 cm/piksel</td></tr>
+      </tbody>
+    </table>
   </div>
 
   <!-- Info Status -->
