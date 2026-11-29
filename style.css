@@ -42,7 +42,7 @@ body.light-mode {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
-  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-family: Arial, Helvetica, sans-serif;
 }
 
 body, html {
@@ -338,8 +338,8 @@ input[type="range"] {
 /* Kotak Legenda Segmentasi */
 .legend-box {
   position: absolute;
-  bottom: 56px;
-  left: 16px;
+  bottom: 24px;
+  right: 60px;
   z-index: 10;
   padding: 11px 14px;
   min-width: 175px;
