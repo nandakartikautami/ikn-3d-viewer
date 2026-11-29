@@ -4,13 +4,15 @@ proj4.defs("EPSG:32750", "+proj=utm +zone=50 +south +datum=WGS84 +units=m +no_de
 // Nama File Layer di Repository GitHub
 const LAYER_FILES = {
   model3D: './hasil_roofer_fixed%202.obj',
-  orthophotoImage: './Ortho_IKN.jpeg',
+  orthophotoCandidates: ['./Ortho_IKN.jpeg', './ortho_ikn.jpeg', './Ortho_IKN.jpg', './Ortho_IKN.png'],
   orthoSegmentations: './lsms_rf_class_simp.geojson',
   buildingsFootprint: './footprint_bangunan.geojson',
   buildingsPointcloud: './bangunan_all_subsample.las',
   groundPointcloud: './Ground_points_subsample.las'
 };
 
+// Jika Anda punya koordinat pojok persis Ortho_IKN.jpeg [Lon, Lat], isi di sini.
+// Jika null, akan otomatis dicocokkan ke batas gabungan data (GeoJSON + LAS + OBJ).
 const MANUAL_ORTHO_COORDS = null;
 
 const IKN_DEFAULT_LONLAT = [116.7085, -0.9625];
@@ -21,9 +23,8 @@ let currentBounds = null;
 let rawObjCache = null;
 let selectedMesh = null;
 
-// Peta elevasi dasar sel tanah lokal (X_grid, Z_grid -> Z_UTM_dasar) agar Point Cloud menyatu dengan kontur Google Satellite
-const localGroundRefMap = new Map();
-let globalObjMinZ = null;
+// Sampel titik tanah (UTM X, UTM Y, UTM Z) dari Ground_points_subsample.las untuk referensi elevasi alas bangunan LAS
+let groundSamplePoints = [];
 
 // Status Visibilitas Layer (Default: hanya Bangunan 3D LOD 2 & Basemap Google Satellite yang aktif)
 const layerVisibility = {
@@ -36,7 +37,6 @@ const layerVisibility = {
   model3d: true
 };
 
-// Variabel kontrol mode Drone Orbit
 let isDroneOrbiting = false;
 let droneAnimationId = null;
 
@@ -91,7 +91,7 @@ const GOOGLE_SATELLITE_3D_STYLE = {
           '5', '#8b5cf6',
           '#10b981'
         ],
-        'fill-opacity': 0.42
+        'fill-opacity': 0.45
       }
     },
     {
@@ -112,7 +112,7 @@ const GOOGLE_SATELLITE_3D_STYLE = {
       layout: { visibility: 'none' },
       paint: {
         'fill-color': '#f59e0b',
-        'fill-opacity': 0.38
+        'fill-opacity': 0.4
       }
     },
     {
@@ -293,12 +293,13 @@ function reprojectGeoJSONIfUTM(geojson) {
   return { geojson, bbox };
 }
 
-function attachOrthophotoImageLayer(bbox) {
+// Cari file Ortho_IKN.jpeg di GitHub (toleran huruf besar/kecil) & pasang sebagai raster image layer
+async function attachOrthophotoImageLayer(bbox) {
   const coords = MANUAL_ORTHO_COORDS || (bbox ? [
-    [bbox.minLon, bbox.maxLat],
-    [bbox.maxLon, bbox.maxLat],
-    [bbox.maxLon, bbox.minLat],
-    [bbox.minLon, bbox.minLat]
+    [bbox.minLon, bbox.maxLat], // Kiri-Atas
+    [bbox.maxLon, bbox.maxLat], // Kanan-Atas
+    [bbox.maxLon, bbox.minLat], // Kanan-Bawah
+    [bbox.minLon, bbox.minLat]  // Kiri-Bawah
   ] : null);
 
   if (!coords) return;
@@ -308,12 +309,29 @@ function attachOrthophotoImageLayer(bbox) {
     return;
   }
 
+  let validImageUrl = null;
+  for (const candidateUrl of LAYER_FILES.orthophotoCandidates) {
+    try {
+      const checkRes = await fetch(candidateUrl, { method: 'HEAD' });
+      if (checkRes.ok) {
+        validImageUrl = candidateUrl;
+        break;
+      }
+    } catch (e) { /* coba kandidat berikutnya */ }
+  }
+
+  if (!validImageUrl) {
+    console.warn('File Ortho_IKN.jpeg tidak ditemukan di root repository GitHub.');
+    return;
+  }
+
   map.addSource('orthoImgSource', {
     type: 'image',
-    url: LAYER_FILES.orthophotoImage,
+    url: validImageUrl,
     coordinates: coords
   });
 
+  // Sisipkan di atas gsat-layer dan di bawah ortho-seg-fill
   const beforeId = map.getLayer('ortho-seg-fill') ? 'ortho-seg-fill' : undefined;
   map.addLayer({
     id: 'ortho-img-layer',
@@ -323,7 +341,7 @@ function attachOrthophotoImageLayer(bbox) {
       visibility: layerVisibility.orthoImg ? 'visible' : 'none'
     },
     paint: {
-      'raster-opacity': 0.92
+      'raster-opacity': 0.95
     }
   }, beforeId);
 }
@@ -353,21 +371,18 @@ function computeHorizontalFootprintArea(geometry) {
   return totalUpwardArea;
 }
 
-// 5. Bangun Model 3D (Layer 7) & Simpan Referensi Elevasi Tanah Lokal per Grid 15m
+// 5. Bangun Model 3D (Layer 7)
 function buildModelOnMap(sourceObj) {
   while (modelContainer.children.length > 0) {
     modelContainer.remove(modelContainer.children[0]);
   }
   selectedMesh = null;
   groundShadowMesh = null;
-  localGroundRefMap.clear();
-  globalObjMinZ = null;
 
   const object = sourceObj.clone(true);
   const initialBox = new THREE.Box3().setFromObject(object);
   const initialCenter = initialBox.getCenter(new THREE.Vector3());
   initialObjCenterUTM = initialCenter.clone();
-  globalObjMinZ = initialBox.min.z;
 
   if (initialCenter.x > 100000 && Math.abs(initialCenter.y) > 1000000) {
     const [lon, lat] = proj4("EPSG:32750", "EPSG:4326", [initialCenter.x, initialCenter.y]);
@@ -433,8 +448,6 @@ function buildModelOnMap(sourceObj) {
         cellMinY.forEach((minVal, cKey) => {
           const maxVal = cellMaxY.get(cKey) ?? minVal;
           cellRoofHeight.set(cKey, Math.max(0, maxVal - minVal));
-          // Simpan Z UTM asli dasar bangunan per sel grid 15m agar Point Cloud menempel persis dengan bangunan 3D & Google Satellite
-          localGroundRefMap.set(cKey, minVal + initialCenter.z);
         });
 
         const index = child.geometry.index;
@@ -478,10 +491,6 @@ function buildModelOnMap(sourceObj) {
         const childLat = currentAnchorLonLat[1] - (mCenter.z / meterPerDegLat);
         const childElev = map.queryTerrainElevation([childLon, childLat]);
         const deltaY = (childElev !== null && !isNaN(childElev)) ? (childElev - anchorTerrainElev) : 0;
-
-        const cx = Math.round(mCenter.x / 15) * 15;
-        const cz = Math.round(mCenter.z / 15) * 15;
-        localGroundRefMap.set(`${cx},${cz}`, globalMinY + initialCenter.z);
 
         child.geometry.translate(0, -globalMinY + deltaY - 0.3, 0);
       }
@@ -572,13 +581,27 @@ function buildModelOnMap(sourceObj) {
     [currentAnchorLonLat[0] + dLon, currentAnchorLonLat[1] + dLat]
   ];
 
+  // Langsung pasang Orthophoto segera menggunakan bounds model 3D dulu agar pasti muncul
+  attachOrthophotoImageLayer({
+    minLon: currentBounds[0][0],
+    minLat: currentBounds[0][1],
+    maxLon: currentBounds[1][0],
+    maxLat: currentBounds[1][1]
+  });
+
   loadAdditionalLayers();
   map.triggerRepaint();
 }
 
-// 6. Muat Data Layer Tambahan di Latar Belakang (Siap di-toggle kapan saja)
+// 6. Muat Data Layer Tambahan di Latar Belakang
 async function loadAdditionalLayers() {
-  let combinedBbox = null;
+  let combinedBbox = currentBounds ? {
+    minLon: currentBounds[0][0],
+    minLat: currentBounds[0][1],
+    maxLon: currentBounds[1][0],
+    maxLat: currentBounds[1][1]
+  } : null;
+
   const mergeBbox = (b) => {
     if (!b) return;
     if (!combinedBbox) {
@@ -615,28 +638,23 @@ async function loadAdditionalLayers() {
     }
   } catch (e) { console.warn('Buildings Footprint:', e); }
 
-  // C. Orthophoto
-  if (!combinedBbox && currentBounds) {
-    combinedBbox = {
-      minLon: currentBounds[0][0],
-      minLat: currentBounds[0][1],
-      maxLon: currentBounds[1][0],
-      maxLat: currentBounds[1][1]
-    };
+  // Perbarui posisi Orthophoto ke extent gabungan terbaru jika GeoJSON lebih luas
+  if (combinedBbox) {
+    attachOrthophotoImageLayer(combinedBbox);
   }
-  attachOrthophotoImageLayer(combinedBbox);
 
-  // D. Ground Pointcloud & Buildings Pointcloud (Menyatu dengan kontur Google Satellite)
+  // C. Ground Pointcloud & Buildings Pointcloud (Menempel 100% pada permukaan terrain Google Satellite)
   if (initialObjCenterUTM) {
     try {
       const resGroundLAS = await fetch(LAYER_FILES.groundPointcloud);
       if (resGroundLAS.ok) {
         const groundBuf = await resGroundLAS.arrayBuffer();
-        buildPointCloudFromLAS(groundBuf, groundPcContainer, {
+        const lasBbox = buildPointCloudFromLAS(groundBuf, groundPcContainer, {
           defaultColorHex: 0xa16207,
           pointSize: 0.45,
           isGroundLayer: true
         });
+        mergeBbox(lasBbox);
       }
     } catch (e) { console.warn('Ground Pointcloud:', e); }
 
@@ -644,30 +662,56 @@ async function loadAdditionalLayers() {
       const resBldLAS = await fetch(LAYER_FILES.buildingsPointcloud);
       if (resBldLAS.ok) {
         const bldBuf = await resBldLAS.arrayBuffer();
-        buildPointCloudFromLAS(bldBuf, buildingsPcContainer, {
+        const lasBbox = buildPointCloudFromLAS(bldBuf, buildingsPcContainer, {
           defaultColorHex: 0xf43f5e,
           pointSize: 0.5,
           isGroundLayer: false
         });
+        mergeBbox(lasBbox);
       }
     } catch (e) { console.warn('Buildings Pointcloud:', e); }
+
+    if (combinedBbox) {
+      attachOrthophotoImageLayer(combinedBbox);
+    }
   }
 
   document.getElementById('status-bar').innerText =
     `IKN (${currentAnchorLonLat[1].toFixed(5)}, ${currentAnchorLonLat[0].toFixed(5)}) • Klik bangunan untuk tinggi, luas & detail`;
 }
 
-// Binary Parser ASPRS LAS 1.2 / 1.3 / 1.4 dengan Penyelarasan Kontur Tanah Per Grid 15m
+// Cari elevasi UTM Z tanah terdekat dari sampel Ground Pointcloud agar titik bangunan menyatu ke tanah
+function getNearestGroundUtmZ(utmX, utmY, fallbackZ) {
+  if (groundSamplePoints.length === 0) return fallbackZ;
+
+  let bestDistSq = Infinity;
+  let bestZ = fallbackZ;
+
+  for (let i = 0; i < groundSamplePoints.length; i++) {
+    const pt = groundSamplePoints[i];
+    const dx = pt.x - utmX;
+    const dy = pt.y - utmY;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestZ = pt.z;
+      if (dSq < 4.0) break; // Sudah dalam radius 2 meter, cukup akurat
+    }
+  }
+  return bestZ;
+}
+
+// Binary Parser ASPRS LAS 1.2 / 1.3 / 1.4 yang Menyatu Langsung dengan Kontur Terrain Google Satellite
 function buildPointCloudFromLAS(buffer, targetContainer, options) {
   while (targetContainer.children.length > 0) {
     targetContainer.remove(targetContainer.children[0]);
   }
 
   const view = new DataView(buffer);
-  if (buffer.byteLength < 227) return;
+  if (buffer.byteLength < 227) return null;
 
   const sig = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
-  if (sig !== 'LASF') return;
+  if (sig !== 'LASF') return null;
 
   const versionMajor = view.getUint8(24);
   const versionMinor = view.getUint8(25);
@@ -689,7 +733,7 @@ function buildPointCloudFromLAS(buffer, targetContainer, options) {
 
   const maxReadablePoints = Math.floor((buffer.byteLength - offsetToPointData) / pointRecordLength);
   const totalPts = Math.min(numberOfPoints, maxReadablePoints);
-  if (totalPts <= 0) return;
+  if (totalPts <= 0) return null;
 
   const hasRGB = [2, 3, 5, 7, 8, 10].includes(pointDataFormat);
   let rgbByteOffset = -1;
@@ -711,57 +755,55 @@ function buildPointCloudFromLAS(buffer, targetContainer, options) {
     9: new THREE.Color(0x0284c7)
   };
 
-  // Pass 1: Hitung elevasi Z terendah lokal (UTM) per sel 15m dari titik LAS sendiri
-  // Jika ini Ground Pointcloud, perbarui peta referensi dasar tanah lokal (localGroundRefMap)
-  const cellMinUtmZ = new Map();
+  let minUtmX = Infinity, minUtmY = Infinity, maxUtmX = -Infinity, maxUtmY = -Infinity;
   let globalLasMinZ = Infinity;
 
+  if (options.isGroundLayer) {
+    groundSamplePoints = [];
+  }
+
+  // Pass 1: Hitung bounding box UTM & kumpulkan sampel titik tanah jika ini Ground Pointcloud
+  const sampleStep = Math.max(1, Math.floor(totalPts / 4000));
   for (let i = 0; i < totalPts; i++) {
     const base = offsetToPointData + i * pointRecordLength;
     const utmX = view.getInt32(base, true) * xScale + xOffset;
     const utmY = view.getInt32(base + 4, true) * yScale + yOffset;
     const utmZ = view.getInt32(base + 8, true) * zScale + zOffset;
 
+    if (utmX < minUtmX) minUtmX = utmX;
+    if (utmX > maxUtmX) maxUtmX = utmX;
+    if (utmY < minUtmY) minUtmY = utmY;
+    if (utmY > maxUtmY) maxUtmY = utmY;
     if (utmZ < globalLasMinZ) globalLasMinZ = utmZ;
 
-    const lx = utmX - initialObjCenterUTM.x;
-    const lz = -(utmY - initialObjCenterUTM.y);
-    const gx = Math.round(lx / 15) * 15;
-    const gz = Math.round(lz / 15) * 15;
-    const key = `${gx},${gz}`;
-
-    if (!cellMinUtmZ.has(key) || utmZ < cellMinUtmZ.get(key)) {
-      cellMinUtmZ.set(key, utmZ);
+    if (options.isGroundLayer && (i % sampleStep === 0)) {
+      groundSamplePoints.push({ x: utmX, y: utmY, z: utmZ });
     }
-  }
-
-  // Jika layer Ground dimuat, gunakan elevasi titik tanah aslinya sebagai referensi dasar per sel 15m
-  if (options.isGroundLayer) {
-    cellMinUtmZ.forEach((minZVal, key) => {
-      localGroundRefMap.set(key, minZVal);
-    });
   }
 
   const meterPerDegLon = 111320 * Math.cos(currentAnchorLonLat[1] * Math.PI / 180);
   const meterPerDegLat = 110540;
-  const elevCache = new Map();
+  const terrainCache = new Map();
 
-  const getLocalTerrainDeltaY = (gx, gz) => {
+  // Query elevasi DEM Google Satellite pada sel halus 4m x 4m agar permukaan titik menyatu rapat ke basemap
+  const getExactTerrainDeltaY = (localX, localZ) => {
+    const gx = Math.round(localX / 4) * 4;
+    const gz = Math.round(localZ / 4) * 4;
     const key = `${gx},${gz}`;
-    if (!elevCache.has(key)) {
+    if (!terrainCache.has(key)) {
       const lon = currentAnchorLonLat[0] + (gx / meterPerDegLon);
       const lat = currentAnchorLonLat[1] - (gz / meterPerDegLat);
       const elev = map.queryTerrainElevation([lon, lat]);
       const delta = (elev !== null && !isNaN(elev)) ? (elev - anchorTerrainElev) : 0;
-      elevCache.set(key, delta);
+      terrainCache.set(key, delta);
     }
-    return elevCache.get(key);
+    return terrainCache.get(key);
   };
 
   const positions = new Float32Array(totalPts * 3);
   const colors = new Float32Array(totalPts * 3);
 
-  // Pass 2: Tempelkan setiap titik ke kontur Google Satellite berdasarkan referensi sel 15m-nya
+  // Pass 2: Tempelkan titik langsung ke kontur Google Satellite
   for (let i = 0; i < totalPts; i++) {
     const base = offsetToPointData + i * pointRecordLength;
     const utmX = view.getInt32(base, true) * xScale + xOffset;
@@ -770,20 +812,19 @@ function buildPointCloudFromLAS(buffer, targetContainer, options) {
 
     const localX = utmX - initialObjCenterUTM.x;
     const localZ = -(utmY - initialObjCenterUTM.y);
-    const gx = Math.round(localX / 15) * 15;
-    const gz = Math.round(localZ / 15) * 15;
-    const cellKey = `${gx},${gz}`;
+    const terrainDelta = getExactTerrainDeltaY(localX, localZ);
 
-    // Cari referensi Z dasar tanah pada sel tersebut (prioritas: Ground LAS -> Model OBJ -> Min sel lokal -> Min global)
-    const refBaseZ =
-      localGroundRefMap.get(cellKey) ??
-      cellMinUtmZ.get(cellKey) ??
-      globalObjMinZ ??
-      globalLasMinZ;
+    let heightAboveGround = 0;
+    if (options.isGroundLayer) {
+      // Titik Ground ditempelkan langsung menyatu di permukaan basemap Google Satellite (+0.08m agar tidak z-fighting)
+      heightAboveGround = 0.08;
+    } else {
+      // Titik Bangunan dihitung tinggi relatifnya terhadap titik tanah terdekat di Ground LAS
+      const groundUtmZ = getNearestGroundUtmZ(utmX, utmY, globalLasMinZ);
+      heightAboveGround = Math.max(0.08, utmZ - groundUtmZ);
+    }
 
-    const terrainDelta = getLocalTerrainDeltaY(gx, gz);
-    // Tinggi relatif titik di atas tanah (utmZ - refBaseZ) + elevasi permukaan tanah Google Satellite
-    const localY = Math.max(0, utmZ - refBaseZ) + terrainDelta - 0.15;
+    const localY = terrainDelta + heightAboveGround;
 
     const pIdx = i * 3;
     positions[pIdx]     = localX;
@@ -829,6 +870,13 @@ function buildPointCloudFromLAS(buffer, targetContainer, options) {
   pointsMesh.frustumCulled = false;
   targetContainer.add(pointsMesh);
   map.triggerRepaint();
+
+  if (minUtmX < Infinity) {
+    const [minLon, minLat] = proj4("EPSG:32750", "EPSG:4326", [minUtmX, minUtmY]);
+    const [maxLon, maxLat] = proj4("EPSG:32750", "EPSG:4326", [maxUtmX, maxUtmY]);
+    return { minLon, minLat, maxLon, maxLat };
+  }
+  return null;
 }
 
 function zoomToModel() {
@@ -971,14 +1019,28 @@ function loadDefaultIKNFile() {
   );
 }
 
-// 10. Event Listeners & Accordion Layer
-const layerAccordionBtn = document.getElementById('layer-accordion-btn');
-const layerStackEl = document.getElementById('layer-stack');
-const layerAccordionIcon = document.getElementById('layer-accordion-icon');
+// 10. Event Listeners & Menu Dropdown Layer
+const layerMenuBtn = document.getElementById('layer-menu-btn');
+const layerPopover = document.getElementById('layer-popover');
+const layerMenuArrow = document.getElementById('layer-menu-arrow');
 
-layerAccordionBtn.addEventListener('click', () => {
-  const isCollapsed = layerStackEl.classList.toggle('collapsed');
-  layerAccordionIcon.innerText = isCollapsed ? '▼' : '▲';
+layerMenuBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const isHidden = layerPopover.classList.toggle('hidden');
+  layerMenuBtn.classList.toggle('open', !isHidden);
+  layerMenuArrow.innerText = isHidden ? '▾' : '▴';
+});
+
+layerPopover.addEventListener('click', (e) => {
+  e.stopPropagation();
+});
+
+document.addEventListener('click', () => {
+  if (!layerPopover.classList.contains('hidden')) {
+    layerPopover.classList.add('hidden');
+    layerMenuBtn.classList.remove('open');
+    layerMenuArrow.innerText = '▾';
+  }
 });
 
 const themeToggleBtn = document.getElementById('theme-toggle');

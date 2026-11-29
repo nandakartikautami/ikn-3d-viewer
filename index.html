@@ -33,14 +33,15 @@
       <span class="badge">EPSG:32750 • 3D Terrain</span>
     </div>
 
-    <!-- Menu Layer Collapsible (Klik untuk menampilkan semua layer) -->
-    <div class="control-group">
-      <button type="button" id="layer-accordion-btn" class="layer-accordion-btn">
-        <span>Layer</span>
-        <span id="layer-accordion-icon">▼</span>
+    <!-- Tombol Trigger Menu Layer (Klik untuk memunculkan semua pilihan layer) -->
+    <div class="layer-dropdown-wrapper">
+      <button type="button" id="layer-menu-btn" class="layer-menu-btn">
+        <span>🗂️ Layer</span>
+        <span id="layer-menu-arrow">▾</span>
       </button>
 
-      <div id="layer-stack" class="layer-stack collapsed">
+      <!-- Popover Daftar Pilihan Layer (Tersembunyi sampai tombol Layer dipencet) -->
+      <div id="layer-popover" class="layer-popover hidden">
         <!-- Bangunan 3D (LOD 2) - Aktif Default -->
         <div class="toggle-card">
           <div class="layer-info">
