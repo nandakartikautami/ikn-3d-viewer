@@ -19,7 +19,7 @@ let currentBounds = null;
 let rawObjCache = null;
 let selectedMesh = null;
 
-// Sampel titik tanah (UTM X, UTM Y, UTM Z) dari Ground_points_subsample.las untuk referensi elevasi alas bangunan LAS
+// Sampel titik tanah (UTM X, UTM Y, UTM Z) dari Ground_points_subsample.las
 let groundSamplePoints = [];
 
 // Status Visibilitas Layer (Default: hanya Bangunan 3D LOD 2 & Basemap Google Satellite yang aktif)
@@ -70,24 +70,15 @@ const GOOGLE_SATELLITE_3D_STYLE = {
       source: 'gsat',
       layout: { visibility: 'visible' }
     },
-    // Layer 3: Ortho Segmentations (Nonaktif Default)
+    // Layer 3: Ortho Segmentations (4 Warna Kelas: Bangunan, Vegetasi, Jalan, Lain-lain)
     {
       id: 'ortho-seg-fill',
       type: 'fill',
       source: 'orthoSegSource',
       layout: { visibility: 'none' },
       paint: {
-        'fill-color': [
-          'match',
-          ['to-string', ['coalesce', ['get', 'class'], ['get', 'Class'], ['get', 'DN'], ['get', 'gridcode'], '1']],
-          '1', '#10b981',
-          '2', '#3b82f6',
-          '3', '#f59e0b',
-          '4', '#ec4899',
-          '5', '#8b5cf6',
-          '#10b981'
-        ],
-        'fill-opacity': 0.45
+        'fill-color': ['coalesce', ['get', '_segColor'], '#94a3b8'],
+        'fill-opacity': 0.55
       }
     },
     {
@@ -96,8 +87,8 @@ const GOOGLE_SATELLITE_3D_STYLE = {
       source: 'orthoSegSource',
       layout: { visibility: 'none' },
       paint: {
-        'line-color': '#059669',
-        'line-width': 1.2
+        'line-color': ['coalesce', ['get', '_segColor'], '#64748b'],
+        'line-width': 0.8
       }
     },
     // Layer 4: Buildings Footprint (Nonaktif Default)
@@ -289,6 +280,89 @@ function reprojectGeoJSONIfUTM(geojson) {
   return { geojson, bbox };
 }
 
+// Otomatis deteksi kolom atribut kelas pada lsms_rf_class_simp.geojson dan beri 4 warna kelas:
+// Bangunan (Merah/Oranye), Vegetasi (Hijau), Jalan (Abu-abu Gelap/Biru), Lain-lain (Kuning/Ungu)
+function assignSegmentationClassColors(geojson) {
+  if (!geojson || !Array.isArray(geojson.features) || geojson.features.length === 0) return geojson;
+
+  // Kandidat nama kolom atribut kelas yang umum dihasilkan Orfeo ToolBox / QGIS Random Forest
+  const priorityKeys = [
+    'predicted', 'Predicted', 'PREDICTED',
+    'class', 'Class', 'CLASS',
+    'class_name', 'Class_Name', 'CLASS_NAME',
+    'kelas', 'Kelas', 'KELAS',
+    'label', 'Label', 'LABEL',
+    'kategori', 'Kategori',
+    'DN', 'dn', 'gridcode', 'GRIDCODE', 'code', 'Code', 'C_ID', 'id', 'ID'
+  ];
+
+  // Cari kolom yang memiliki 2 hingga 15 nilai kategori unik
+  const sampleProps = geojson.features[0].properties || {};
+  const allKeys = Object.keys(sampleProps);
+  const candidateKeys = [...new Set([...priorityKeys.filter((k) => allKeys.includes(k)), ...allKeys])];
+
+  let selectedKey = null;
+  let uniqueValues = [];
+
+  for (const key of candidateKeys) {
+    // Lewati kolom statistik LSMS murni (meanB0, varB0, nbPixels, area, perimeter, dll.)
+    if (/^(mean|var|std|min|max|sum|nbpixels|area|perimeter|shape|fid|ogc_fid)/i.test(key)) continue;
+
+    const vals = new Set();
+    for (let i = 0; i < geojson.features.length; i++) {
+      const v = geojson.features[i].properties?.[key];
+      if (v !== null && v !== undefined && v !== '') {
+        vals.add(String(v).trim());
+      }
+      if (vals.size > 20) break;
+    }
+
+    if (vals.size >= 2 && vals.size <= 20) {
+      selectedKey = key;
+      uniqueValues = Array.from(vals).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      break;
+    }
+  }
+
+  // Palet 4 warna utama untuk Bangunan, Vegetasi, Jalan, dan Lain-lain
+  const palette4 = [
+    '#ef4444', // Kelas 1 (Bangunan - Merah)
+    '#22c55e', // Kelas 2 (Vegetasi - Hijau)
+    '#3b82f6', // Kelas 3 (Jalan - Biru)
+    '#eab308', // Kelas 4 (Lain-lain - Kuning)
+    '#a855f7', // Cadangan 5 (Ungu)
+    '#06b6d4'  // Cadangan 6 (Cyan)
+  ];
+
+  const valueToColor = new Map();
+  uniqueValues.forEach((val, idx) => {
+    const low = val.toLowerCase();
+    if (low.includes('bangunan') || low.includes('building') || low.includes('atap') || low.includes('roof')) {
+      valueToColor.set(val, '#ef4444'); // Merah: Bangunan
+    } else if (low.includes('vegetasi') || low.includes('vegetation') || low.includes('pohon') || low.includes('tree') || low.includes('rumput') || low.includes('hijau')) {
+      valueToColor.set(val, '#22c55e'); // Hijau: Vegetasi
+    } else if (low.includes('jalan') || low.includes('road') || low.includes('aspal') || low.includes('street') || low.includes('pavement')) {
+      valueToColor.set(val, '#3b82f6'); // Biru: Jalan
+    } else if (low.includes('lain') || low.includes('other') || low.includes('tanah') || low.includes('bare') || low.includes('air') || low.includes('water')) {
+      valueToColor.set(val, '#eab308'); // Kuning: Lain-lain
+    } else {
+      valueToColor.set(val, palette4[idx % palette4.length]);
+    }
+  });
+
+  geojson.features.forEach((f) => {
+    if (!f.properties) f.properties = {};
+    if (selectedKey) {
+      const rawVal = String(f.properties[selectedKey] ?? '').trim();
+      f.properties._segColor = valueToColor.get(rawVal) || '#eab308';
+    } else {
+      f.properties._segColor = '#10b981';
+    }
+  });
+
+  return geojson;
+}
+
 // Baca file GeoTIFF (.tif / .tiff), ambil bounding box UTM/WGS84-nya, dan render ke peta
 async function attachOrthophotoImageLayer() {
   if (map.getSource('orthoImgSource')) return;
@@ -318,7 +392,6 @@ async function attachOrthophotoImageLayer() {
     const rasters = await image.readRasters({ interleave: true });
     const samplesPerPixel = image.getSamplesPerPixel();
 
-    // Konversi koordinat sudut GeoTIFF ke WGS84 [Lon, Lat] jika masih dalam UTM 50S
     let minLon = bbox[0], minLat = bbox[1], maxLon = bbox[2], maxLat = bbox[3];
     if (Math.abs(minLon) > 180 || Math.abs(minLat) > 90) {
       [minLon, minLat] = proj4("EPSG:32750", "EPSG:4326", [bbox[0], bbox[1]]);
@@ -326,10 +399,10 @@ async function attachOrthophotoImageLayer() {
     }
 
     const coords = [
-      [minLon, maxLat], // Kiri-Atas
-      [maxLon, maxLat], // Kanan-Atas
-      [maxLon, minLat], // Kanan-Bawah
-      [minLon, minLat]  // Kiri-Bawah
+      [minLon, maxLat],
+      [maxLon, maxLat],
+      [maxLon, minLat],
+      [minLon, minLat]
     ];
 
     const canvas = document.createElement('canvas');
@@ -569,7 +642,6 @@ function buildModelOnMap(sourceObj) {
 
   modelContainer.add(object);
 
-  // Proyeksi bayangan di permukaan tanah
   const shadowGeo = new THREE.BufferGeometry();
   const shadowVertices = [];
   object.traverse((child) => {
@@ -631,13 +703,14 @@ function buildModelOnMap(sourceObj) {
 
 // 6. Muat Data Layer Tambahan di Latar Belakang
 async function loadAdditionalLayers() {
-  // A. Ortho Segmentations
+  // A. Ortho Segmentations (Deteksi otomatis 4 kelas warna)
   try {
     const resSeg = await fetch(LAYER_FILES.orthoSegmentations);
     if (resSeg.ok) {
       const { geojson } = reprojectGeoJSONIfUTM(await resSeg.json());
+      const coloredGeoJSON = assignSegmentationClassColors(geojson);
       if (map.getSource('orthoSegSource')) {
-        map.getSource('orthoSegSource').setData(geojson);
+        map.getSource('orthoSegSource').setData(coloredGeoJSON);
       }
     }
   } catch (e) { console.warn('Ortho Segmentations:', e); }
@@ -653,7 +726,7 @@ async function loadAdditionalLayers() {
     }
   } catch (e) { console.warn('Buildings Footprint:', e); }
 
-  // C. Ground Pointcloud & Buildings Pointcloud (Menempel 100% pada permukaan terrain Google Satellite)
+  // C. Ground Pointcloud & Buildings Pointcloud
   if (initialObjCenterUTM) {
     try {
       const resGroundLAS = await fetch(LAYER_FILES.groundPointcloud);
@@ -684,7 +757,6 @@ async function loadAdditionalLayers() {
     `IKN (${currentAnchorLonLat[1].toFixed(5)}, ${currentAnchorLonLat[0].toFixed(5)}) • Klik bangunan untuk tinggi, luas & detail`;
 }
 
-// Cari elevasi UTM Z tanah terdekat dari sampel Ground Pointcloud agar titik bangunan menyatu ke tanah
 function getNearestGroundUtmZ(utmX, utmY, fallbackZ) {
   if (groundSamplePoints.length === 0) return fallbackZ;
 
@@ -705,7 +777,6 @@ function getNearestGroundUtmZ(utmX, utmY, fallbackZ) {
   return bestZ;
 }
 
-// Binary Parser ASPRS LAS 1.2 / 1.3 / 1.4 yang Menyatu Langsung dengan Kontur Terrain Google Satellite
 function buildPointCloudFromLAS(buffer, targetContainer, options) {
   while (targetContainer.children.length > 0) {
     targetContainer.remove(targetContainer.children[0]);
@@ -889,7 +960,6 @@ function zoomToModel() {
   });
 }
 
-// 7. Kontrol Animasi Mode Drone Orbit
 function startDroneOrbit() {
   stopDroneOrbit();
   isDroneOrbiting = true;
