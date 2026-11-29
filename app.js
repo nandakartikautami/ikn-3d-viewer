@@ -4,16 +4,12 @@ proj4.defs("EPSG:32750", "+proj=utm +zone=50 +south +datum=WGS84 +units=m +no_de
 // Nama File Layer di Repository GitHub
 const LAYER_FILES = {
   model3D: './hasil_roofer_fixed%202.obj',
-  orthophotoCandidates: ['./Ortho_IKN.jpeg', './ortho_ikn.jpeg', './Ortho_IKN.jpg', './Ortho_IKN.png'],
+  orthophotoCandidates: ['./Ortho_IKN.tif', './Ortho_IKN.tiff', './ortho_ikn.tif', './ortho_ikn.tiff'],
   orthoSegmentations: './lsms_rf_class_simp.geojson',
   buildingsFootprint: './footprint_bangunan.geojson',
   buildingsPointcloud: './bangunan_all_subsample.las',
   groundPointcloud: './Ground_points_subsample.las'
 };
-
-// Jika Anda punya koordinat pojok persis Ortho_IKN.jpeg [Lon, Lat], isi di sini.
-// Jika null, akan otomatis dicocokkan ke batas gabungan data (GeoJSON + LAS + OBJ).
-const MANUAL_ORTHO_COORDS = null;
 
 const IKN_DEFAULT_LONLAT = [116.7085, -0.9625];
 let currentAnchorLonLat = [...IKN_DEFAULT_LONLAT];
@@ -293,57 +289,104 @@ function reprojectGeoJSONIfUTM(geojson) {
   return { geojson, bbox };
 }
 
-// Cari file Ortho_IKN.jpeg di GitHub (toleran huruf besar/kecil) & pasang sebagai raster image layer
-async function attachOrthophotoImageLayer(bbox) {
-  const coords = MANUAL_ORTHO_COORDS || (bbox ? [
-    [bbox.minLon, bbox.maxLat], // Kiri-Atas
-    [bbox.maxLon, bbox.maxLat], // Kanan-Atas
-    [bbox.maxLon, bbox.minLat], // Kanan-Bawah
-    [bbox.minLon, bbox.minLat]  // Kiri-Bawah
-  ] : null);
+// Baca file GeoTIFF (.tif / .tiff), ambil bounding box UTM/WGS84-nya, dan render ke peta
+async function attachOrthophotoImageLayer() {
+  if (map.getSource('orthoImgSource')) return;
 
-  if (!coords) return;
-
-  if (map.getSource('orthoImgSource')) {
-    map.getSource('orthoImgSource').setCoordinates(coords);
-    return;
-  }
-
-  let validImageUrl = null;
+  let validTiffUrl = null;
   for (const candidateUrl of LAYER_FILES.orthophotoCandidates) {
     try {
       const checkRes = await fetch(candidateUrl, { method: 'HEAD' });
       if (checkRes.ok) {
-        validImageUrl = candidateUrl;
+        validTiffUrl = candidateUrl;
         break;
       }
-    } catch (e) { /* coba kandidat berikutnya */ }
+    } catch (e) { /* lanjut ke kandidat berikutnya */ }
   }
 
-  if (!validImageUrl) {
-    console.warn('File Ortho_IKN.jpeg tidak ditemukan di root repository GitHub.');
+  if (!validTiffUrl) {
+    console.warn('File GeoTIFF (Ortho_IKN.tif / .tiff) tidak ditemukan di repository GitHub.');
     return;
   }
 
-  map.addSource('orthoImgSource', {
-    type: 'image',
-    url: validImageUrl,
-    coordinates: coords
-  });
+  try {
+    const tiff = await GeoTIFF.fromUrl(validTiffUrl);
+    const image = await tiff.getImage();
+    const bbox = image.getBoundingBox();
+    const width = image.getWidth();
+    const height = image.getHeight();
+    const rasters = await image.readRasters({ interleave: true });
+    const samplesPerPixel = image.getSamplesPerPixel();
 
-  // Sisipkan di atas gsat-layer dan di bawah ortho-seg-fill
-  const beforeId = map.getLayer('ortho-seg-fill') ? 'ortho-seg-fill' : undefined;
-  map.addLayer({
-    id: 'ortho-img-layer',
-    type: 'raster',
-    source: 'orthoImgSource',
-    layout: {
-      visibility: layerVisibility.orthoImg ? 'visible' : 'none'
-    },
-    paint: {
-      'raster-opacity': 0.95
+    // Konversi koordinat sudut GeoTIFF ke WGS84 [Lon, Lat] jika masih dalam UTM 50S
+    let minLon = bbox[0], minLat = bbox[1], maxLon = bbox[2], maxLat = bbox[3];
+    if (Math.abs(minLon) > 180 || Math.abs(minLat) > 90) {
+      [minLon, minLat] = proj4("EPSG:32750", "EPSG:4326", [bbox[0], bbox[1]]);
+      [maxLon, maxLat] = proj4("EPSG:32750", "EPSG:4326", [bbox[2], bbox[3]]);
     }
-  }, beforeId);
+
+    const coords = [
+      [minLon, maxLat], // Kiri-Atas
+      [maxLon, maxLat], // Kanan-Atas
+      [maxLon, minLat], // Kanan-Bawah
+      [minLon, minLat]  // Kiri-Bawah
+    ];
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    const imgData = ctx.createImageData(width, height);
+    const data = imgData.data;
+
+    let is16Bit = false;
+    for (let k = 0; k < Math.min(rasters.length, 3000); k++) {
+      if (rasters[k] > 255) {
+        is16Bit = true;
+        break;
+      }
+    }
+    const scaleFactor = is16Bit ? (255 / 65535) : 1;
+
+    for (let i = 0, p = 0; i < width * height; i++, p += 4) {
+      const idx = i * samplesPerPixel;
+      const r = rasters[idx] * scaleFactor;
+      const g = (samplesPerPixel >= 3 ? rasters[idx + 1] : rasters[idx]) * scaleFactor;
+      const b = (samplesPerPixel >= 3 ? rasters[idx + 2] : rasters[idx]) * scaleFactor;
+      const a = samplesPerPixel >= 4 ? rasters[idx + 3] * scaleFactor : 255;
+
+      const isNoData = (r === 0 && g === 0 && b === 0);
+      data[p]     = r;
+      data[p + 1] = g;
+      data[p + 2] = b;
+      data[p + 3] = isNoData ? 0 : a;
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    const dataUrl = canvas.toDataURL('image/png');
+
+    map.addSource('orthoImgSource', {
+      type: 'image',
+      url: dataUrl,
+      coordinates: coords
+    });
+
+    const beforeId = map.getLayer('ortho-seg-fill') ? 'ortho-seg-fill' : undefined;
+    map.addLayer({
+      id: 'ortho-img-layer',
+      type: 'raster',
+      source: 'orthoImgSource',
+      layout: {
+        visibility: layerVisibility.orthoImg ? 'visible' : 'none'
+      },
+      paint: {
+        'raster-opacity': 0.95
+      }
+    }, beforeId);
+
+  } catch (err) {
+    console.error('Gagal memproses GeoTIFF:', err);
+  }
 }
 
 function computeHorizontalFootprintArea(geometry) {
@@ -581,45 +624,18 @@ function buildModelOnMap(sourceObj) {
     [currentAnchorLonLat[0] + dLon, currentAnchorLonLat[1] + dLat]
   ];
 
-  // Langsung pasang Orthophoto segera menggunakan bounds model 3D dulu agar pasti muncul
-  attachOrthophotoImageLayer({
-    minLon: currentBounds[0][0],
-    minLat: currentBounds[0][1],
-    maxLon: currentBounds[1][0],
-    maxLat: currentBounds[1][1]
-  });
-
+  attachOrthophotoImageLayer();
   loadAdditionalLayers();
   map.triggerRepaint();
 }
 
 // 6. Muat Data Layer Tambahan di Latar Belakang
 async function loadAdditionalLayers() {
-  let combinedBbox = currentBounds ? {
-    minLon: currentBounds[0][0],
-    minLat: currentBounds[0][1],
-    maxLon: currentBounds[1][0],
-    maxLat: currentBounds[1][1]
-  } : null;
-
-  const mergeBbox = (b) => {
-    if (!b) return;
-    if (!combinedBbox) {
-      combinedBbox = { ...b };
-    } else {
-      combinedBbox.minLon = Math.min(combinedBbox.minLon, b.minLon);
-      combinedBbox.minLat = Math.min(combinedBbox.minLat, b.minLat);
-      combinedBbox.maxLon = Math.max(combinedBbox.maxLon, b.maxLon);
-      combinedBbox.maxLat = Math.max(combinedBbox.maxLat, b.maxLat);
-    }
-  };
-
   // A. Ortho Segmentations
   try {
     const resSeg = await fetch(LAYER_FILES.orthoSegmentations);
     if (resSeg.ok) {
-      const { geojson, bbox } = reprojectGeoJSONIfUTM(await resSeg.json());
-      mergeBbox(bbox);
+      const { geojson } = reprojectGeoJSONIfUTM(await resSeg.json());
       if (map.getSource('orthoSegSource')) {
         map.getSource('orthoSegSource').setData(geojson);
       }
@@ -630,18 +646,12 @@ async function loadAdditionalLayers() {
   try {
     const resFp = await fetch(LAYER_FILES.buildingsFootprint);
     if (resFp.ok) {
-      const { geojson, bbox } = reprojectGeoJSONIfUTM(await resFp.json());
-      mergeBbox(bbox);
+      const { geojson } = reprojectGeoJSONIfUTM(await resFp.json());
       if (map.getSource('footprintSource')) {
         map.getSource('footprintSource').setData(geojson);
       }
     }
   } catch (e) { console.warn('Buildings Footprint:', e); }
-
-  // Perbarui posisi Orthophoto ke extent gabungan terbaru jika GeoJSON lebih luas
-  if (combinedBbox) {
-    attachOrthophotoImageLayer(combinedBbox);
-  }
 
   // C. Ground Pointcloud & Buildings Pointcloud (Menempel 100% pada permukaan terrain Google Satellite)
   if (initialObjCenterUTM) {
@@ -649,12 +659,11 @@ async function loadAdditionalLayers() {
       const resGroundLAS = await fetch(LAYER_FILES.groundPointcloud);
       if (resGroundLAS.ok) {
         const groundBuf = await resGroundLAS.arrayBuffer();
-        const lasBbox = buildPointCloudFromLAS(groundBuf, groundPcContainer, {
+        buildPointCloudFromLAS(groundBuf, groundPcContainer, {
           defaultColorHex: 0xa16207,
           pointSize: 0.45,
           isGroundLayer: true
         });
-        mergeBbox(lasBbox);
       }
     } catch (e) { console.warn('Ground Pointcloud:', e); }
 
@@ -662,18 +671,13 @@ async function loadAdditionalLayers() {
       const resBldLAS = await fetch(LAYER_FILES.buildingsPointcloud);
       if (resBldLAS.ok) {
         const bldBuf = await resBldLAS.arrayBuffer();
-        const lasBbox = buildPointCloudFromLAS(bldBuf, buildingsPcContainer, {
+        buildPointCloudFromLAS(bldBuf, buildingsPcContainer, {
           defaultColorHex: 0xf43f5e,
           pointSize: 0.5,
           isGroundLayer: false
         });
-        mergeBbox(lasBbox);
       }
     } catch (e) { console.warn('Buildings Pointcloud:', e); }
-
-    if (combinedBbox) {
-      attachOrthophotoImageLayer(combinedBbox);
-    }
   }
 
   document.getElementById('status-bar').innerText =
@@ -695,7 +699,7 @@ function getNearestGroundUtmZ(utmX, utmY, fallbackZ) {
     if (dSq < bestDistSq) {
       bestDistSq = dSq;
       bestZ = pt.z;
-      if (dSq < 4.0) break; // Sudah dalam radius 2 meter, cukup akurat
+      if (dSq < 4.0) break;
     }
   }
   return bestZ;
@@ -762,7 +766,6 @@ function buildPointCloudFromLAS(buffer, targetContainer, options) {
     groundSamplePoints = [];
   }
 
-  // Pass 1: Hitung bounding box UTM & kumpulkan sampel titik tanah jika ini Ground Pointcloud
   const sampleStep = Math.max(1, Math.floor(totalPts / 4000));
   for (let i = 0; i < totalPts; i++) {
     const base = offsetToPointData + i * pointRecordLength;
@@ -785,7 +788,6 @@ function buildPointCloudFromLAS(buffer, targetContainer, options) {
   const meterPerDegLat = 110540;
   const terrainCache = new Map();
 
-  // Query elevasi DEM Google Satellite pada sel halus 4m x 4m agar permukaan titik menyatu rapat ke basemap
   const getExactTerrainDeltaY = (localX, localZ) => {
     const gx = Math.round(localX / 4) * 4;
     const gz = Math.round(localZ / 4) * 4;
@@ -803,7 +805,6 @@ function buildPointCloudFromLAS(buffer, targetContainer, options) {
   const positions = new Float32Array(totalPts * 3);
   const colors = new Float32Array(totalPts * 3);
 
-  // Pass 2: Tempelkan titik langsung ke kontur Google Satellite
   for (let i = 0; i < totalPts; i++) {
     const base = offsetToPointData + i * pointRecordLength;
     const utmX = view.getInt32(base, true) * xScale + xOffset;
@@ -816,10 +817,8 @@ function buildPointCloudFromLAS(buffer, targetContainer, options) {
 
     let heightAboveGround = 0;
     if (options.isGroundLayer) {
-      // Titik Ground ditempelkan langsung menyatu di permukaan basemap Google Satellite (+0.08m agar tidak z-fighting)
       heightAboveGround = 0.08;
     } else {
-      // Titik Bangunan dihitung tinggi relatifnya terhadap titik tanah terdekat di Ground LAS
       const groundUtmZ = getNearestGroundUtmZ(utmX, utmY, globalLasMinZ);
       heightAboveGround = Math.max(0.08, utmZ - groundUtmZ);
     }
